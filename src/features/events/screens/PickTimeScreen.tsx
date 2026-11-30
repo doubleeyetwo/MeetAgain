@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState, useRef } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   Pressable,
@@ -108,13 +108,19 @@ function TimeForm(props: ScreenProps) {
 
   const error = validateEventTimes(times);
 
-  function handleCalendarDayPress(dayKey: string) {
-    // Move both endpoints to the tapped day, keeping each field's clock time
-    // where the selectable window allows it.
+  function applyCalendarDayRange(firstDayKey: string, secondDayKey: string) {
+    const [startKey, endKey] = firstDayKey <= secondDayKey
+      ? [firstDayKey, secondDayKey]
+      : [secondDayKey, firstDayKey];
+
     setTimes((current) => ({
-      start: withDay(current.start, dayKey, range),
-      end: withDay(current.end, dayKey, range),
+      start: withDay(current.start, startKey, range),
+      end: withDay(current.end, endKey, range),
     }));
+  }
+
+  function handleCalendarDayPress(dayKey: string) {
+    applyCalendarDayRange(dayKey, dayKey);
   }
 
   const handleConfirmTime = async () => {
@@ -194,6 +200,7 @@ function TimeForm(props: ScreenProps) {
         showsVerticalScrollIndicator={false}
       >
         <EventMonthCalendar
+          onRangeCommit={applyCalendarDayRange}
           startDate={times.start}
           endDate={times.end}
           selectableDayKeys={selectableDayKeys}
@@ -263,11 +270,12 @@ const monthOptions = Array.from({ length: 12 }, (_, value) => ({
   label: new Date(2024, value, 1).toLocaleDateString('en-US', { month: 'long' }),
 }));
 
-function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress, memberIds }: {
+function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress, onRangeCommit, memberIds }: {
   startDate: Date;
   endDate: Date;
   selectableDayKeys: ReadonlySet<string>;
   onDayPress: (dayKey: string) => void;
+  onRangeCommit: (anchorDayKey: string, hoveredDayKey: string) => void;
   memberIds: string[];
 }) {
   const [calendars, setCalendars] = useState<(CalendarSnapshot | null)[] | null>(null);
@@ -287,6 +295,65 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
   const monthIndex = month.getMonth();
   const startDayKey = toDayKey(startDate);
   const endDayKey = toDayKey(endDate);
+
+  function getHoldAnchor(heldDayKey: string): string {
+    if (startDayKey >= endDayKey) {
+      return heldDayKey;
+    }
+
+    if (heldDayKey === startDayKey) {
+      return endDayKey;
+    }
+
+    if (heldDayKey === endDayKey) {
+      return startDayKey;
+    }
+    return heldDayKey;
+  }
+
+  const activeDrag = useRef<{
+    anchorDayKey: string;
+    hoveredDayKey: string;
+    hasMoved: boolean;
+  } | null>(null);
+
+  const [rangePreview, setRangePreview] = useState<{
+    startDayKey: string;
+    endDayKey: string;
+  } | null>(null);
+
+  const displayStartDayKey = rangePreview?.startDayKey ?? startDayKey;
+  const displayEndDayKey = rangePreview?.endDayKey ?? endDayKey;
+
+  function updateRangeDrag(dayKey: string) {
+    const drag = activeDrag.current;
+    if (!drag || !selectableDayKeys.has(dayKey) || dayKey === drag.hoveredDayKey) {
+      return;
+    }
+
+    activeDrag.current = { ...drag, hoveredDayKey: dayKey, hasMoved: true };
+    const [startKey, endKey] = drag.anchorDayKey <= dayKey
+      ? [drag.anchorDayKey, dayKey]
+      : [dayKey, drag.anchorDayKey];
+    setRangePreview({ startDayKey: startKey, endDayKey: endKey });
+  }
+
+  function beginRangeDrag(heldDayKey: string) {
+    const anchorDayKey = getHoldAnchor(heldDayKey);
+    const hoveredDayKey = heldDayKey;
+    activeDrag.current = { anchorDayKey, hoveredDayKey, hasMoved: false };
+  }
+
+  function finishRangeDrag() {
+    const drag = activeDrag.current;
+    if (!drag) return;
+
+    // TODO: Clear activeDrag.current and rangePreview even if the finger never moved.
+    // TODO: Return if hasMoved is false. Otherwise, commit the captured anchor
+    // and latest hovered day. The callback already orders the keys.
+    onRangeCommit(drag.anchorDayKey, drag.hoveredDayKey);
+  }
+
   const firstYear = Math.min(startDate.getFullYear(), year);
   const lastYear = Math.max(startDate.getFullYear() + 4, year);
   const yearOptions = Array.from({ length: lastYear - firstYear + 1 }, (_, index) => {
@@ -300,6 +367,15 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
     getDayAvailability(new Date(year, monthIndex, day), calendars).unknown > 0
   );
   const weekCount = Math.ceil((leadingDays + daysInMonth) / 7);
+  // TODO: Measure the date rows below the weekday headings. Use finger
+  // coordinates and grid bounds from the same coordinate space.
+  // TODO: During an active hold, map the finger to a row and column, then to
+  // a date using week * 7 + column - leadingDays + 1. Ignore gaps, positions
+  // outside the grid, and days outside the current month. Call updateRangeDrag
+  // with the resulting day key.
+  // TODO: Connect touch release to finishRangeDrag. On cancellation, clear
+  // the gesture and preview without committing. onPressOut can also fire
+  // when a press deactivates, so use a release signal that distinguishes it.
   const shiftMonth = (offset: number) => setMonth((current) =>
     new Date(current.getFullYear(), current.getMonth() + offset, 1)
   );
@@ -343,8 +419,8 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
             const dayKey = toDayKey(date);
             const isCurrentMonth = date.getMonth() === monthIndex;
             const isSelectable = isCurrentMonth && selectableDayKeys.has(dayKey);
-            const isEndpoint = isCurrentMonth && (dayKey === startDayKey || dayKey === endDayKey);
-            const isRangeInterior = isCurrentMonth && startDayKey < dayKey && dayKey < endDayKey;
+            const isEndpoint = isCurrentMonth && (dayKey === displayStartDayKey || dayKey === displayEndDayKey);
+            const isRangeInterior = isCurrentMonth && displayStartDayKey < dayKey && dayKey < displayEndDayKey;
             const availability = isCurrentMonth && calendars
               ? getDayAvailability(date, calendars)
               : null;
@@ -358,7 +434,9 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
               <Pressable
                 key={day}
                 disabled={!isSelectable}
+                // Use onPress for single-day selection, and onLongPress for multi-day selection.
                 onPress={() => onDayPress(dayKey)}
+                onLongPress={() => beginRangeDrag(dayKey)}
                 accessibilityRole={isSelectable ? 'button' : undefined}
                 accessibilityLabel={availabilityLabel}
                 accessibilityState={isSelectable ? { selected: isEndpoint || isRangeInterior } : undefined}
