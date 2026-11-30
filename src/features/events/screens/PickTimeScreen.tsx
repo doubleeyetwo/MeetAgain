@@ -79,7 +79,6 @@ function TimeForm(props: ScreenProps) {
 
   // Keep the available dates stable while this screen is open.
   const [range] = useState(() => createDefaultRange());
-
   const [times, setTimes] = useState<EventTimes>(() => {
     if (params.startAt && params.endAt) {
       const start = new Date(params.startAt);
@@ -102,8 +101,21 @@ function TimeForm(props: ScreenProps) {
     () => getDateOptions(range),
     [range]
   );
+  const selectableDayKeys = useMemo(
+    () => new Set(dateOptions.map((option) => option.value)),
+    [dateOptions]
+  );
 
   const error = validateEventTimes(times);
+
+  function handleCalendarDayPress(dayKey: string) {
+    // Move both endpoints to the tapped day, keeping each field's clock time
+    // where the selectable window allows it.
+    setTimes((current) => ({
+      start: withDay(current.start, dayKey, range),
+      end: withDay(current.end, dayKey, range),
+    }));
+  }
 
   const handleConfirmTime = async () => {
     if (error || saving) return;
@@ -181,7 +193,13 @@ function TimeForm(props: ScreenProps) {
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
-        <EventMonthCalendar initialDate={times.start} memberIds={props.mode === 'create' ? props.screen.route.params.selectedMemberIds : []} />
+        <EventMonthCalendar
+          startDate={times.start}
+          endDate={times.end}
+          selectableDayKeys={selectableDayKeys}
+          onDayPress={handleCalendarDayPress}
+          memberIds={props.mode === 'create' ? props.screen.route.params.selectedMemberIds : []}
+        />
 
         <View style={styles.timeCard}>
           <TimeRow
@@ -189,12 +207,12 @@ function TimeForm(props: ScreenProps) {
             value={times.start}
             range={range}
             dateOptions={dateOptions}
-            onChange={(start) =>
+            onChange={(start) => {
               setTimes((current) => ({
                 ...current,
                 start,
-              }))
-            }
+              }));
+            }}
           />
 
           <TimeRow
@@ -203,12 +221,12 @@ function TimeForm(props: ScreenProps) {
             range={range}
             dateOptions={dateOptions}
             invalid={error !== null}
-            onChange={(end) =>
+            onChange={(end) => {
               setTimes((current) => ({
                 ...current,
                 end,
-              }))
-            }
+              }));
+            }}
           />
 
           {error && (
@@ -245,7 +263,13 @@ const monthOptions = Array.from({ length: 12 }, (_, value) => ({
   label: new Date(2024, value, 1).toLocaleDateString('en-US', { month: 'long' }),
 }));
 
-function EventMonthCalendar({ initialDate, memberIds }: { initialDate: Date; memberIds: string[] }) {
+function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress, memberIds }: {
+  startDate: Date;
+  endDate: Date;
+  selectableDayKeys: ReadonlySet<string>;
+  onDayPress: (dayKey: string) => void;
+  memberIds: string[];
+}) {
   const [calendars, setCalendars] = useState<(CalendarSnapshot | null)[] | null>(null);
   useFocusEffect(useCallback(() => {
     let active = true;
@@ -258,11 +282,13 @@ function EventMonthCalendar({ initialDate, memberIds }: { initialDate: Date; mem
     });
     return () => { active = false; };
   }, [memberIds]));
-  const [month, setMonth] = useState(() => new Date(initialDate.getFullYear(), initialDate.getMonth(), 1));
+  const [month, setMonth] = useState(() => new Date(startDate.getFullYear(), startDate.getMonth(), 1));
   const year = month.getFullYear();
   const monthIndex = month.getMonth();
-  const firstYear = Math.min(initialDate.getFullYear(), year);
-  const lastYear = Math.max(initialDate.getFullYear() + 4, year);
+  const startDayKey = toDayKey(startDate);
+  const endDayKey = toDayKey(endDate);
+  const firstYear = Math.min(startDate.getFullYear(), year);
+  const lastYear = Math.max(startDate.getFullYear() + 4, year);
   const yearOptions = Array.from({ length: lastYear - firstYear + 1 }, (_, index) => {
     const value = firstYear + index;
     return { value, label: String(value) };
@@ -313,7 +339,13 @@ function EventMonthCalendar({ initialDate, memberIds }: { initialDate: Date; mem
         <View key={week} style={styles.week}>
           {weekdays.map((day, column) => {
             const date = new Date(year, monthIndex, week * 7 + column - leadingDays + 1);
-            const availability = date.getMonth() === monthIndex && calendars
+            // Compare local calendar days so clock times do not affect the highlight.
+            const dayKey = toDayKey(date);
+            const isCurrentMonth = date.getMonth() === monthIndex;
+            const isSelectable = isCurrentMonth && selectableDayKeys.has(dayKey);
+            const isEndpoint = isCurrentMonth && (dayKey === startDayKey || dayKey === endDayKey);
+            const isRangeInterior = isCurrentMonth && startDayKey < dayKey && dayKey < endDayKey;
+            const availability = isCurrentMonth && calendars
               ? getDayAvailability(date, calendars)
               : null;
             const shade = availability?.shade;
@@ -323,14 +355,37 @@ function EventMonthCalendar({ initialDate, memberIds }: { initialDate: Date; mem
               ? `${dateLabel}, ${percent.toFixed(1)}% free together, ${availability.unknown} calendars unknown`
               : availability ? `${dateLabel}, availability unknown` : dateLabel;
             return (
-              <View key={day} style={[styles.dayCell, shade && { backgroundColor: colors.freeDay[shade] }]}>
+              <Pressable
+                key={day}
+                disabled={!isSelectable}
+                onPress={() => onDayPress(dayKey)}
+                accessibilityRole={isSelectable ? 'button' : undefined}
+                accessibilityLabel={availabilityLabel}
+                accessibilityState={isSelectable ? { selected: isEndpoint || isRangeInterior } : undefined}
+                style={[
+                  styles.dayCell,
+                  shade && { backgroundColor: colors.freeDay[shade] },
+                  isRangeInterior && styles.rangeInterior,
+                ]}
+              >
+                {/* Draw the endpoint fill over availability and behind the date label. */}
+                {isEndpoint && (
+                  <LinearGradient
+                    colors={gradients.purpleAccent}
+                    {...gradientDirection.horizontal}
+                    style={[StyleSheet.absoluteFill, styles.rangeEndpoint]}
+                  />
+                )}
                 <Text
-                  accessibilityLabel={availabilityLabel}
-                  style={[styles.dayNumber, date.getMonth() !== monthIndex && styles.outsideMonth]}
+                  style={[
+                    styles.dayNumber,
+                    !isCurrentMonth && styles.outsideMonth,
+                    isRangeInterior && styles.rangeInteriorNumber,
+                  ]}
                 >
                   {date.getDate()}
                 </Text>
-              </View>
+              </Pressable>
             );
           })}
         </View>
@@ -419,6 +474,9 @@ const styles = StyleSheet.create({
   week: { flexDirection: 'row', gap: 4 },
   weekday: { flex: 1, textAlign: 'center', paddingVertical: 8, color: colors.white, fontFamily: fontFamily.semibold },
   dayCell: { flex: 1, aspectRatio: 1, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
+  rangeEndpoint: { borderRadius: 5 },
+  rangeInterior: { backgroundColor: '#C1AAD6' },
+  rangeInteriorNumber: { color: colors.purpleAccentGradientEnd },
   availabilityLegend: { color: colors.white, opacity: 0.75, fontFamily: fontFamily.regular, fontSize: 12, marginTop: spacing.xs },
   dayNumber: { color: colors.white, fontFamily: fontFamily.semibold, fontSize: 15 },
   outsideMonth: { opacity: 0.38 },
