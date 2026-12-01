@@ -1,4 +1,5 @@
 
+import { Platform } from 'react-native';
 import {
   doc,
   runTransaction,
@@ -6,7 +7,12 @@ import {
   Timestamp,
 } from 'firebase/firestore';
 
-import { db } from '@/config/firebase';
+import { auth, db } from '@/config/firebase';
+import {
+  hasScheduleOrLocationChange,
+  resolveNotificationBackendMode,
+  saveEventDetailsViaBackend,
+} from '@/features/notifications/eventChangeNotification';
 import type { EventItem, EventTask } from '@/types/models';
 
 type PlanningDraft = {
@@ -319,6 +325,42 @@ export async function saveEventDetails(
 
   if (requestedKeys.length === 0) {
     return;
+  }
+
+  const hasScheduleChange = hasScheduleOrLocationChange(changes);
+  const apiUrl = process.env.EXPO_PUBLIC_NOTIFICATIONS_API_URL;
+  const backendMode = resolveNotificationBackendMode({
+    hasScheduleChange,
+    apiUrl,
+    isDev: typeof __DEV__ !== 'undefined' && __DEV__,
+    platformOS: Platform.OS,
+  });
+
+  if (backendMode === 'missing_config') {
+    throw new Error(
+      'Event change notifications are not configured for this build. Set EXPO_PUBLIC_NOTIFICATIONS_API_URL.'
+    );
+  }
+
+  if (backendMode === 'backend') {
+    const currentUser = auth.currentUser;
+    if (!currentUser || currentUser.uid !== actorId) {
+      throw new Error('Sign in again before editing this event.');
+    }
+    const idToken = await currentUser.getIdToken();
+    await saveEventDetailsViaBackend({
+      apiUrl: apiUrl!,
+      eventId,
+      idToken,
+      changes,
+    });
+    return;
+  }
+
+  if (hasScheduleChange) {
+    console.warn(
+      'EXPO_PUBLIC_NOTIFICATIONS_API_URL is not set; saving event edit directly without push notifications.'
+    );
   }
 
   const ref = doc(db, 'events', eventId);

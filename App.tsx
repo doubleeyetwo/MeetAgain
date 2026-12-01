@@ -1,27 +1,65 @@
-import { NavigationContainer } from '@react-navigation/native';
+import { createNavigationContainerRef, NavigationContainer } from '@react-navigation/native';
+import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useRef } from 'react';
-import { ActivityIndicator, AppState, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, Platform, View } from 'react-native';
 import { auth } from '@/config/firebase';
 import { getGoogleCalendarSnapshot, importGoogleCalendar } from '@/features/calendar/googleCalendar';
 import { getGoogleCalendarToken } from '@/features/calendar/googleCalendarTokenCache';
 import { AuthProvider, useAuth } from '@/features/auth/AuthContext';
+import { extractEventIdFromNotificationData } from '@/features/notifications/eventChangeNotification';
 import {
   configureNotificationHandler,
   registerPushTokenForUser,
 } from '@/features/notifications/pushRegistration';
 import { AppNavigator } from '@/navigation/AppNavigator';
 import { AuthNavigator } from '@/navigation/AuthNavigator';
+import type { AppStackParamList } from '@/navigation/types';
 import {
   useFonts,
   Moderustic_400Regular,
   Moderustic_600SemiBold,
 } from '@expo-google-fonts/moderustic';
 
-function RootNavigator() {
+const navigationRef = createNavigationContainerRef<AppStackParamList>();
+
+function RootNavigator({ navReady }: { navReady: boolean }) {
   const { user, loading } = useAuth();
   const calendarImportsInFlight = useRef(new Set<string>());
   const pushUid = user?.uid;
+  const [pendingEventId, setPendingEventId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    let active = true;
+
+    const handleResponse = (response: Notifications.NotificationResponse | null) => {
+      if (!response) return;
+      const eventId = extractEventIdFromNotificationData(
+        response.notification.request.content.data,
+      );
+      if (eventId && active) {
+        setPendingEventId(eventId);
+      }
+    };
+
+    void Notifications.getLastNotificationResponseAsync()
+      .then(handleResponse)
+      .catch(() => {});
+
+    const subscription = Notifications.addNotificationResponseReceivedListener(handleResponse);
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (loading || !user || !navReady || !pendingEventId || !navigationRef.isReady()) return;
+    const targetEventId = pendingEventId;
+    setPendingEventId(null);
+    navigationRef.navigate('EventDetails', { eventId: targetEventId });
+  }, [loading, user, navReady, pendingEventId]);
 
   useEffect(() => {
     if (loading || !pushUid) return;
@@ -99,6 +137,7 @@ configureNotificationHandler();
 // Load the app font before mounting navigation and provide auth state to every screen.
 export default function App() {
   const [fontsLoaded] = useFonts({ Moderustic_400Regular, Moderustic_600SemiBold });
+  const [navReady, setNavReady] = useState(false);
 
   if (!fontsLoaded) {
     return null;
@@ -106,8 +145,8 @@ export default function App() {
 
   return (
     <AuthProvider>
-      <NavigationContainer>
-        <RootNavigator />
+      <NavigationContainer ref={navigationRef} onReady={() => setNavReady(true)}>
+        <RootNavigator navReady={navReady} />
       </NavigationContainer>
       <StatusBar style="auto" />
     </AuthProvider>
