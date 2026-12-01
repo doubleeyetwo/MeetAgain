@@ -1,46 +1,108 @@
-export type NotificationBackendMode = 'backend' | 'direct' | 'missing_config';
+export type EventScheduleChangeField = 'date' | 'time' | 'location';
 
-type TimestampLike = { toMillis: () => number };
+export type ExpoPushMessage = {
+  to: string;
+  sound: 'default';
+  title: string;
+  body: string;
+  data: {
+    type: 'event';
+    eventId: string;
+  };
+};
 
-function isTimestampLike(value: unknown): value is TimestampLike {
+const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
+
+function isValidExpoPushToken(token: unknown): token is string {
   return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as TimestampLike).toMillis === 'function'
+    typeof token === 'string' &&
+    token.length <= 255 &&
+    /^ExponentPushToken\[[A-Za-z0-9_-]+\]$/.test(token)
   );
 }
 
-/**
- * Returns true when an event edit touches date, time, or location.
- */
-export function hasScheduleOrLocationChange(changes: Record<string, unknown>): boolean {
-  return (
-    changes.location !== undefined ||
-    changes.startAt !== undefined ||
-    changes.endAt !== undefined
-  );
+function shouldSendPush(settingsDoc: { enabled?: unknown } | null | undefined): boolean {
+  if (typeof settingsDoc?.enabled === 'boolean') {
+    return settingsDoc.enabled;
+  }
+  return true;
+}
+
+export function normalizeLocation(location: unknown): string | null {
+  if (location == null) return null;
+  if (typeof location === 'string') {
+    const trimmed = location.trim();
+    return trimmed ? trimmed : null;
+  }
+  if (typeof location === 'object') {
+    const record = location as { name?: unknown; address?: unknown };
+    const name = typeof record.name === 'string' ? record.name.trim() : '';
+    const address = typeof record.address === 'string' ? record.address.trim() : '';
+    if (!name && !address) return null;
+    return JSON.stringify({ address, name });
+  }
+  return null;
+}
+
+function utcDateKey(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function utcTimeKey(ms: number): string {
+  return new Date(ms).toISOString().slice(11, 16);
 }
 
 /**
- * Chooses whether to route an event update through the notification backend,
- * save directly to Firestore in local dev, or fail loudly in misconfigured release builds.
+ * Compares before/after schedule & location values and returns changed categories
+ * in deterministic display order: ['date', 'time', 'location'].
  */
-export function resolveNotificationBackendMode(options: {
-  hasScheduleChange: boolean;
-  apiUrl?: string;
-  isDev: boolean;
-  platformOS: string;
-}): NotificationBackendMode {
-  if (!options.hasScheduleChange) {
-    return 'direct';
-  }
-  if (typeof options.apiUrl === 'string' && options.apiUrl.trim().length > 0) {
-    return 'backend';
-  }
-  if (!options.isDev && options.platformOS !== 'web') {
-    return 'missing_config';
-  }
-  return 'direct';
+export function detectChangedScheduleFields(
+  before: { startAtMs: number; endAtMs: number; location?: unknown },
+  after: { startAtMs: number; endAtMs: number; location?: unknown },
+): EventScheduleChangeField[] {
+  const changed: EventScheduleChangeField[] = [];
+
+  const dateChanged =
+    utcDateKey(before.startAtMs) !== utcDateKey(after.startAtMs) ||
+    utcDateKey(before.endAtMs) !== utcDateKey(after.endAtMs);
+
+  const timeChanged =
+    utcTimeKey(before.startAtMs) !== utcTimeKey(after.startAtMs) ||
+    utcTimeKey(before.endAtMs) !== utcTimeKey(after.endAtMs) ||
+    (!dateChanged &&
+      (before.startAtMs !== after.startAtMs || before.endAtMs !== after.endAtMs));
+
+  const locationChanged =
+    normalizeLocation(before.location) !== normalizeLocation(after.location);
+
+  if (dateChanged) changed.push('date');
+  if (timeChanged) changed.push('time');
+  if (locationChanged) changed.push('location');
+
+  return changed;
+}
+
+export function formatChangedFieldsList(fields: EventScheduleChangeField[]): string {
+  if (fields.length === 0) return 'details';
+  if (fields.length === 1) return fields[0];
+  if (fields.length === 2) return `${fields[0]} and ${fields[1]}`;
+  return `${fields.slice(0, -1).join(', ')}, and ${fields[fields.length - 1]}`;
+}
+
+export function formatEventChangeNotification(params: {
+  eventTitle?: string;
+  editorName?: string;
+  changedFields: EventScheduleChangeField[];
+}): { title: string; body: string } {
+  const title =
+    (typeof params.eventTitle === 'string' && params.eventTitle.trim()) || 'Event Updated';
+  const actor =
+    (typeof params.editorName === 'string' && params.editorName.trim()) || 'Someone';
+  const summary = formatChangedFieldsList(params.changedFields);
+  return {
+    title,
+    body: `${actor} updated the ${summary} for ${title}`,
+  };
 }
 
 /**
@@ -51,6 +113,14 @@ export function generateEditId(): string {
   const randA = Math.random().toString(36).slice(2, 10);
   const randB = Math.random().toString(36).slice(2, 10);
   return `${timePart}_${randA}${randB}`;
+}
+
+export function buildEventChangeNotificationId(
+  eventId: string,
+  editId: string,
+  recipientId: string,
+): string {
+  return `eventChange_${eventId}_${editId}_${recipientId}`;
 }
 
 /**
@@ -64,58 +134,65 @@ export function extractEventIdFromNotificationData(data: unknown): string | null
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function serializeChangesForBackend(changes: Record<string, unknown>): Record<string, unknown> {
-  const payload: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(changes)) {
-    if (value === undefined) continue;
-    if ((key === 'startAt' || key === 'endAt') && isTimestampLike(value)) {
-      payload[`${key}Ms`] = value.toMillis();
-    } else {
-      payload[key] = value;
+export function buildExpoPushMessages(params: {
+  recipients: string[];
+  settingsByUid: Record<
+    string,
+    { enabled?: unknown; expoPushToken?: unknown } | null | undefined
+  >;
+  title: string;
+  body: string;
+  eventId: string;
+}): {
+  messages: ExpoPushMessage[];
+  sentRecipientIds: string[];
+  skippedRecipientIds: string[];
+} {
+  const messages: ExpoPushMessage[] = [];
+  const sentRecipientIds: string[] = [];
+  const skippedRecipientIds: string[] = [];
+
+  for (const uid of params.recipients) {
+    const settings = params.settingsByUid[uid];
+    const token = settings?.expoPushToken;
+    if (!shouldSendPush(settings) || !isValidExpoPushToken(token)) {
+      skippedRecipientIds.push(uid);
+      continue;
     }
+
+    sentRecipientIds.push(uid);
+    messages.push({
+      to: token,
+      sound: 'default',
+      title: params.title,
+      body: params.body,
+      data: { type: 'event', eventId: params.eventId },
+    });
   }
-  return payload;
+
+  return { messages, sentRecipientIds, skippedRecipientIds };
 }
 
 /**
- * Saves event details through the Vercel endpoint so the edit and in-app notification
- * records commit in one Firestore transaction before Expo pushes are sent.
+ * Sends push messages directly via Expo's Push API.
  */
-export async function saveEventDetailsViaBackend(params: {
-  apiUrl: string;
-  eventId: string;
-  editId?: string;
-  idToken: string;
-  changes: Record<string, unknown>;
-  fetchImpl?: typeof fetch;
-}): Promise<{ ok: boolean; pushWarning?: string }> {
-  const baseUrl = params.apiUrl.trim().replace(/\/+$/, '');
-  const fetchFn = params.fetchImpl ?? fetch;
-  const editId = params.editId ?? generateEditId();
+export async function sendExpoPushMessages(
+  messages: ExpoPushMessage[],
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  if (messages.length === 0) return;
 
-  const response = await fetchFn(`${baseUrl}/api/events/update`, {
+  const response = await fetchImpl(EXPO_PUSH_URL, {
     method: 'POST',
     headers: {
+      Accept: 'application/json',
+      'Accept-encoding': 'gzip, deflate',
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${params.idToken}`,
     },
-    body: JSON.stringify({
-      eventId: params.eventId,
-      editId,
-      changes: serializeChangesForBackend(params.changes),
-    }),
+    body: JSON.stringify(messages),
   });
 
-  const body = (await response.json().catch(() => null)) as
-    | { ok?: boolean; error?: string; pushWarning?: string }
-    | null;
-
   if (!response.ok) {
-    throw new Error(body?.error || `Could not save event update (HTTP ${response.status}).`);
+    throw new Error(`Expo Push HTTP ${response.status}`);
   }
-
-  return {
-    ok: body?.ok !== false,
-    ...(body?.pushWarning ? { pushWarning: body.pushWarning } : {}),
-  };
 }

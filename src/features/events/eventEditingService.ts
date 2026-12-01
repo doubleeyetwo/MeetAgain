@@ -1,17 +1,23 @@
 
-import { Platform } from 'react-native';
 import {
   doc,
+  getDoc,
   runTransaction,
   serverTimestamp,
   Timestamp,
+  writeBatch,
 } from 'firebase/firestore';
 
-import { auth, db } from '@/config/firebase';
+import { db } from '@/config/firebase';
+import { collections } from '@/data/firestorePaths';
 import {
-  hasScheduleOrLocationChange,
-  resolveNotificationBackendMode,
-  saveEventDetailsViaBackend,
+  buildEventChangeNotificationId,
+  buildExpoPushMessages,
+  detectChangedScheduleFields,
+  type EventScheduleChangeField,
+  formatEventChangeNotification,
+  generateEditId,
+  sendExpoPushMessages,
 } from '@/features/notifications/eventChangeNotification';
 import type { EventItem, EventTask } from '@/types/models';
 
@@ -277,6 +283,80 @@ export async function saveEventPlanningDraft(
   });
 }
 
+async function dispatchEventChangeNotifications(
+  eventId: string,
+  actorId: string,
+  eventTitle: string,
+  participantIds: string[],
+  changedFields: EventScheduleChangeField[],
+): Promise<void> {
+  const recipients = participantIds.filter((uid) => uid && uid !== actorId);
+  if (recipients.length === 0 || changedFields.length === 0) return;
+
+  const [editorResult, ...settingsResults] = await Promise.allSettled([
+    getDoc(doc(db, collections.publicProfiles, actorId)),
+    ...recipients.map((uid) => getDoc(doc(db, collections.notificationSettings, uid))),
+  ]);
+
+  let editorName = 'Someone';
+  if (editorResult.status === 'fulfilled' && editorResult.value.exists()) {
+    const profile = editorResult.value.data() as { displayName?: unknown; username?: unknown };
+    if (typeof profile.displayName === 'string' && profile.displayName.trim()) {
+      editorName = profile.displayName.trim();
+    } else if (typeof profile.username === 'string' && profile.username.trim()) {
+      editorName = profile.username.trim();
+    }
+  }
+
+  const notification = formatEventChangeNotification({
+    eventTitle,
+    editorName,
+    changedFields,
+  });
+
+  const editId = generateEditId();
+  try {
+    const batch = writeBatch(db);
+    for (const recipientId of recipients) {
+      const notifRef = doc(
+        db,
+        collections.notifications,
+        buildEventChangeNotificationId(eventId, editId, recipientId),
+      );
+      batch.set(notifRef, {
+        recipientId,
+        eventId,
+        type: 'event',
+        title: notification.title,
+        body: notification.body,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch {
+    // Still attempt push delivery even if in-app notification persistence fails.
+  }
+
+  const settingsByUid: Record<string, { enabled?: unknown; expoPushToken?: unknown } | null> = {};
+  recipients.forEach((uid, index) => {
+    const result = settingsResults[index];
+    settingsByUid[uid] =
+      result?.status === 'fulfilled' && result.value.exists()
+        ? (result.value.data() as { enabled?: unknown; expoPushToken?: unknown })
+        : null;
+  });
+
+  const { messages } = buildExpoPushMessages({
+    recipients,
+    settingsByUid,
+    title: notification.title,
+    body: notification.body,
+    eventId,
+  });
+
+  await sendExpoPushMessages(messages);
+}
+
 /**
  * Saves event details.
  *
@@ -327,45 +407,9 @@ export async function saveEventDetails(
     return;
   }
 
-  const hasScheduleChange = hasScheduleOrLocationChange(changes);
-  const apiUrl = process.env.EXPO_PUBLIC_NOTIFICATIONS_API_URL;
-  const backendMode = resolveNotificationBackendMode({
-    hasScheduleChange,
-    apiUrl,
-    isDev: typeof __DEV__ !== 'undefined' && __DEV__,
-    platformOS: Platform.OS,
-  });
-
-  if (backendMode === 'missing_config') {
-    throw new Error(
-      'Event change notifications are not configured for this build. Set EXPO_PUBLIC_NOTIFICATIONS_API_URL.'
-    );
-  }
-
-  if (backendMode === 'backend') {
-    const currentUser = auth.currentUser;
-    if (!currentUser || currentUser.uid !== actorId) {
-      throw new Error('Sign in again before editing this event.');
-    }
-    const idToken = await currentUser.getIdToken();
-    await saveEventDetailsViaBackend({
-      apiUrl: apiUrl!,
-      eventId,
-      idToken,
-      changes,
-    });
-    return;
-  }
-
-  if (hasScheduleChange) {
-    console.warn(
-      'EXPO_PUBLIC_NOTIFICATIONS_API_URL is not set; saving event edit directly without push notifications.'
-    );
-  }
-
   const ref = doc(db, 'events', eventId);
 
-  await runTransaction(db, async (tx) => {
+  const committed = await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
 
     if (!snap.exists()) {
@@ -410,7 +454,7 @@ export async function saveEventDetails(
     }
 
     if (Object.keys(update).length === 0) {
-      return;
+      return null;
     }
 
     if (update.title !== undefined) {
@@ -483,5 +527,36 @@ export async function saveEventDetails(
       ...update,
       updatedAt: serverTimestamp(),
     });
+
+    const changedFields = detectChangedScheduleFields(
+      {
+        startAtMs: event.startAt.toMillis(),
+        endAtMs: event.endAt.toMillis(),
+        location: event.location,
+      },
+      {
+        startAtMs: nextStart.toMillis(),
+        endAtMs: nextEnd.toMillis(),
+        location: changes.location !== undefined ? changes.location : event.location,
+      },
+    );
+
+    return {
+      eventTitle: typeof update.title === 'string' ? update.title : event.title,
+      participantIds: event.participantIds,
+      changedFields,
+    };
   });
+
+  if (committed && committed.changedFields.length > 0) {
+    void dispatchEventChangeNotifications(
+      eventId,
+      actorId,
+      committed.eventTitle,
+      committed.participantIds,
+      committed.changedFields,
+    ).catch(() => {
+      // Push and history writes are best-effort after the event edit commits.
+    });
+  }
 }

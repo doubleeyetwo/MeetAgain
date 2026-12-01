@@ -2,17 +2,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  extractEventIdFromNotificationData,
-  hasScheduleOrLocationChange,
-  resolveNotificationBackendMode,
-  saveEventDetailsViaBackend,
-} from './eventChangeNotification.ts';
-import {
   buildEventChangeNotificationId,
   buildExpoPushMessages,
   detectChangedScheduleFields,
+  extractEventIdFromNotificationData,
   formatEventChangeNotification,
-} from '../../../vercel-notifications/lib/eventChangeHelpers.mjs';
+  sendExpoPushMessages,
+} from './eventChangeNotification.ts';
 
 test('detectChangedScheduleFields identifies date, time, location, and no-op edits', () => {
   const baseStart = Date.UTC(2026, 11, 5, 18, 0);
@@ -77,19 +73,20 @@ test('formatEventChangeNotification names event, editor, and changed fields', ()
   );
 });
 
-test('buildEventChangeNotificationId builds deterministic per-recipient idempotency keys', () => {
+test('buildEventChangeNotificationId builds deterministic per-recipient keys', () => {
   assert.equal(
     buildEventChangeNotificationId('evt1', 'edit_abc12345', 'user2'),
     'eventChange_evt1_edit_abc12345_user2',
   );
 });
 
-test('buildExpoPushMessages respects opt-out and token validity', () => {
+test('buildExpoPushMessages respects opt-out, default-enabled, and token validity', () => {
   const result = buildExpoPushMessages({
-    recipients: ['u_enabled', 'u_opted_out', 'u_missing_token', 'u_bad_token'],
+    recipients: ['u_enabled', 'u_default_enabled', 'u_opted_out', 'u_missing_token', 'u_bad_token'],
     settingsByUid: {
       u_enabled: { enabled: true, expoPushToken: 'ExponentPushToken[good_token_1]' },
-      u_opted_out: { enabled: false, expoPushToken: 'ExponentPushToken[muted_token_2]' },
+      u_default_enabled: { expoPushToken: 'ExponentPushToken[default_token_2]' },
+      u_opted_out: { enabled: false, expoPushToken: 'ExponentPushToken[muted_token_3]' },
       u_missing_token: undefined,
       u_bad_token: { enabled: true, expoPushToken: 'invalid-token' },
     },
@@ -98,7 +95,7 @@ test('buildExpoPushMessages respects opt-out and token validity', () => {
     eventId: 'evt1',
   });
 
-  assert.deepEqual(result.sentRecipientIds, ['u_enabled']);
+  assert.deepEqual(result.sentRecipientIds, ['u_enabled', 'u_default_enabled']);
   assert.deepEqual(result.skippedRecipientIds, ['u_opted_out', 'u_missing_token', 'u_bad_token']);
   assert.deepEqual(result.messages, [
     {
@@ -108,93 +105,51 @@ test('buildExpoPushMessages respects opt-out and token validity', () => {
       body: 'Bob updated the time for Event #1',
       data: { type: 'event', eventId: 'evt1' },
     },
+    {
+      to: 'ExponentPushToken[default_token_2]',
+      sound: 'default',
+      title: 'Event #1',
+      body: 'Bob updated the time for Event #1',
+      data: { type: 'event', eventId: 'evt1' },
+    },
   ]);
 });
 
-test('resolveNotificationBackendMode fails loudly on non-dev native builds without URL', () => {
-  assert.equal(
-    resolveNotificationBackendMode({
-      hasScheduleChange: false,
-      apiUrl: '',
-      isDev: false,
-      platformOS: 'ios',
-    }),
-    'direct',
-  );
-  assert.equal(
-    resolveNotificationBackendMode({
-      hasScheduleChange: true,
-      apiUrl: 'https://meetagain.vercel.app',
-      isDev: false,
-      platformOS: 'ios',
-    }),
-    'backend',
-  );
-  assert.equal(
-    resolveNotificationBackendMode({
-      hasScheduleChange: true,
-      apiUrl: '',
-      isDev: false,
-      platformOS: 'ios',
-    }),
-    'missing_config',
-  );
-  assert.equal(
-    resolveNotificationBackendMode({
-      hasScheduleChange: true,
-      apiUrl: '',
-      isDev: true,
-      platformOS: 'ios',
-    }),
-    'direct',
-  );
-});
-
-test('hasScheduleOrLocationChange and extractEventIdFromNotificationData handle payloads cleanly', () => {
-  assert.equal(hasScheduleOrLocationChange({ title: 'New Name' }), false);
-  assert.equal(hasScheduleOrLocationChange({ location: 'Park' }), true);
+test('extractEventIdFromNotificationData extracts eventId cleanly', () => {
   assert.equal(extractEventIdFromNotificationData({ type: 'event', eventId: 'evt_42' }), 'evt_42');
   assert.equal(extractEventIdFromNotificationData({ eventId: '  ' }), null);
   assert.equal(extractEventIdFromNotificationData(null), null);
 });
 
-test('saveEventDetailsViaBackend serializes timestamps and surfaces backend errors', async () => {
+test('sendExpoPushMessages skips empty lists and posts non-empty payloads to Expo', async () => {
+  let calls = 0;
   let capturedUrl = '';
   let capturedBody = null;
 
-  const result = await saveEventDetailsViaBackend({
-    apiUrl: 'https://example.vercel.app/',
-    eventId: 'evt_1',
-    editId: 'edit_12345678',
-    idToken: 'tok_abc',
-    changes: {
-      startAt: { toMillis: () => 1700000000000 },
-      location: 'Cafe B',
+  await sendExpoPushMessages([], async () => {
+    calls += 1;
+    return new Response('{}', { status: 200 });
+  });
+  assert.equal(calls, 0);
+
+  const payload = [
+    {
+      to: 'ExponentPushToken[good_token_1]',
+      sound: 'default' as const,
+      title: 'Event #1',
+      body: 'Bob updated the time for Event #1',
+      data: { type: 'event' as const, eventId: 'evt_1' },
     },
-    fetchImpl: async (url, init) => {
-      capturedUrl = String(url);
-      capturedBody = JSON.parse(String(init?.body));
-      return new Response(JSON.stringify({ ok: true }), { status: 200 });
-    },
+  ];
+
+  await sendExpoPushMessages(payload, async (url, init) => {
+    calls += 1;
+    capturedUrl = String(url);
+    capturedBody = JSON.parse(String(init?.body));
+    return new Response(JSON.stringify({ data: [{ status: 'ok' }] }), { status: 200 });
   });
 
-  assert.equal(capturedUrl, 'https://example.vercel.app/api/events/update');
-  assert.deepEqual(capturedBody, {
-    eventId: 'evt_1',
-    editId: 'edit_12345678',
-    changes: { startAtMs: 1700000000000, location: 'Cafe B' },
-  });
-  assert.deepEqual(result, { ok: true });
-
-  await assert.rejects(
-    saveEventDetailsViaBackend({
-      apiUrl: 'https://example.vercel.app',
-      eventId: 'evt_1',
-      idToken: 'tok_abc',
-      changes: { location: 'Cafe B' },
-      fetchImpl: async () =>
-        new Response(JSON.stringify({ error: 'Only creator can edit.' }), { status: 403 }),
-    }),
-    /Only creator can edit\./,
-  );
+  assert.equal(calls, 1);
+  assert.equal(capturedUrl, 'https://exp.host/--/api/v2/push/send');
+  assert.deepEqual(capturedBody, payload);
 });
