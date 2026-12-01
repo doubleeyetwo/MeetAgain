@@ -9,7 +9,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { getFocusedRouteNameFromRoute } from '@react-navigation/native';
 import { AppStackParamList, MainTabParamList } from './types';
 
-import { HomeScreen } from '@/features/home/screens/HomeScreen';
+import { HomePager } from '@/features/home/screens/HomePager';
 import { MessagesNavigator } from '@/features/messages/navigation/MessagesNavigator';
 import { EventCreationNavigator } from '@/features/events/navigation/EventCreationNavigator';
 import { CalendarViewScreen } from '@/features/calendar/screens/CalendarViewScreen';
@@ -152,7 +152,7 @@ function MainTabs() {
     >
       <Tabs.Screen
         name="Home"
-        component={HomeScreen}
+        component={HomePager}
       />
 
       <Tabs.Screen
