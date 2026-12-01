@@ -6,6 +6,10 @@ import { auth } from '@/config/firebase';
 import { getGoogleCalendarSnapshot, importGoogleCalendar } from '@/features/calendar/googleCalendar';
 import { getGoogleCalendarToken } from '@/features/calendar/googleCalendarTokenCache';
 import { AuthProvider, useAuth } from '@/features/auth/AuthContext';
+import {
+  configureNotificationHandler,
+  registerPushTokenForUser,
+} from '@/features/notifications/pushRegistration';
 import { AppNavigator } from '@/navigation/AppNavigator';
 import { AuthNavigator } from '@/navigation/AuthNavigator';
 import {
@@ -17,6 +21,32 @@ import {
 function RootNavigator() {
   const { user, loading } = useAuth();
   const calendarImportsInFlight = useRef(new Set<string>());
+  const pushUid = user?.uid;
+
+  useEffect(() => {
+    if (loading || !pushUid) return;
+    let settled = false;
+    let inFlight = false;
+
+    const register = async () => {
+      if (settled || inFlight || auth.currentUser?.uid !== pushUid) return;
+      inFlight = true;
+      try {
+        await registerPushTokenForUser(pushUid);
+        settled = true;
+      } catch {
+        // Retry a failed attempt the next time the app comes to the foreground.
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void register();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void register();
+    });
+    return () => subscription.remove();
+  }, [loading, pushUid]);
 
   useEffect(() => {
     if (loading || !user) return;
@@ -63,6 +93,8 @@ function RootNavigator() {
 
   return user ? <AppNavigator /> : <AuthNavigator />;
 }
+
+configureNotificationHandler();
 
 // Load the app font before mounting navigation and provide auth state to every screen.
 export default function App() {

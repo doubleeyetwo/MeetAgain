@@ -1050,6 +1050,24 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['enabled'])
         && request.resource.data.enabled == true;
     }
+    // Push notification opt-in and Expo push token are private to the owner.
+    match /notificationSettings/{userId} {
+      function validNotificationSettings() {
+        return request.resource.data.keys().hasAll(['enabled', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['enabled', 'expoPushToken', 'updatedAt'])
+          && request.resource.data.enabled is bool
+          && request.resource.data.updatedAt == request.time
+          && (!request.resource.data.keys().hasAny(['expoPushToken'])
+            || request.resource.data.expoPushToken == null
+            || (request.resource.data.expoPushToken is string
+              && request.resource.data.expoPushToken.size() <= 255
+              && request.resource.data.expoPushToken.matches('^ExponentPushToken\\[[A-Za-z0-9_-]+\\]$')));
+      }
+      allow get, delete: if request.auth != null && request.auth.uid == userId;
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && validNotificationSettings();
+    }
     // A MeetNow status is a single expiry timestamp other people may read.
     // It stays out of the user document because that document is owner-only,
     // the same reason friend totals live in their own collection.

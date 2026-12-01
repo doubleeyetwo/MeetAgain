@@ -18,6 +18,7 @@ export type ProfileStackParamList = {
   Friends: undefined;
   EditProfile: undefined;
   Settings: undefined;
+  NotificationSettings: undefined;
   PrivacySettings: undefined;
   ChangePassword: undefined;
   OtherProfile: { uid: string };

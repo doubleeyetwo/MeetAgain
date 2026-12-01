@@ -23,6 +23,7 @@
       "bundler": "metro"
     },
     "plugins": [
+      "expo-notifications",
       "expo-status-bar",
       "expo-font",
       "expo-web-browser",
