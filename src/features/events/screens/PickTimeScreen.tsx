@@ -348,10 +348,17 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
     const drag = activeDrag.current;
     if (!drag) return;
 
-    // TODO: Clear activeDrag.current and rangePreview even if the finger never moved.
-    // TODO: Return if hasMoved is false. Otherwise, commit the captured anchor
-    // and latest hovered day. The callback already orders the keys.
+    activeDrag.current = null;
+    setRangePreview(null);
+
+    if (drag.hasMoved === false) return;
+
     onRangeCommit(drag.anchorDayKey, drag.hoveredDayKey);
+  }
+
+  function cancelRangeDrag() {
+    activeDrag.current = null;
+    setRangePreview(null);
   }
 
   const firstYear = Math.min(startDate.getFullYear(), year);
