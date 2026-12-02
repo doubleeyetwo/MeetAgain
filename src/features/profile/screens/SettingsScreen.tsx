@@ -293,8 +293,7 @@ export function SettingsScreen() {
             <SettingsRow
               icon="notifications-outline"
               label="Notification Settings"
-              // Destination is Manage Notifications (#36).
-              onPress={() => {}}
+              onPress={() => navigation.navigate('NotificationSettings')}
             />
           </SettingsCard>
 
