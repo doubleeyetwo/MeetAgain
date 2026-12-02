@@ -7,7 +7,10 @@ import { auth } from '@/config/firebase';
 import { getGoogleCalendarSnapshot, importGoogleCalendar } from '@/features/calendar/googleCalendar';
 import { getGoogleCalendarToken } from '@/features/calendar/googleCalendarTokenCache';
 import { AuthProvider, useAuth } from '@/features/auth/AuthContext';
-import { extractEventIdFromNotificationData } from '@/features/notifications/eventChangeNotification';
+import {
+  extractNotificationRoute,
+  type NotificationRoute,
+} from '@/features/notifications/eventChangeNotification';
 import {
   configureNotificationHandler,
   registerPushTokenForUser,
@@ -27,7 +30,7 @@ function RootNavigator({ navReady }: { navReady: boolean }) {
   const { user, loading } = useAuth();
   const calendarImportsInFlight = useRef(new Set<string>());
   const pushUid = user?.uid;
-  const [pendingEventId, setPendingEventId] = useState<string | null>(null);
+  const [pendingRoute, setPendingRoute] = useState<NotificationRoute | null>(null);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -35,11 +38,11 @@ function RootNavigator({ navReady }: { navReady: boolean }) {
 
     const handleResponse = (response: Notifications.NotificationResponse | null) => {
       if (!response) return;
-      const eventId = extractEventIdFromNotificationData(
+      const route = extractNotificationRoute(
         response.notification.request.content.data,
       );
-      if (eventId && active) {
-        setPendingEventId(eventId);
+      if (route && active) {
+        setPendingRoute(route);
       }
     };
 
@@ -55,11 +58,46 @@ function RootNavigator({ navReady }: { navReady: boolean }) {
   }, []);
 
   useEffect(() => {
-    if (loading || !user || !navReady || !pendingEventId || !navigationRef.isReady()) return;
-    const targetEventId = pendingEventId;
-    setPendingEventId(null);
-    navigationRef.navigate('EventDetails', { eventId: targetEventId });
-  }, [loading, user, navReady, pendingEventId]);
+    if (loading || !user || !navReady || !pendingRoute || !navigationRef.isReady()) return;
+    const target = pendingRoute;
+    setPendingRoute(null);
+
+    if (target.kind === 'event') {
+      navigationRef.navigate('EventDetails', { eventId: target.eventId });
+      return;
+    }
+
+    if (target.kind === 'direct_message') {
+      navigationRef.navigate('MainTabs', {
+        screen: 'Messages',
+        params: {
+          screen: 'Conversation',
+          initial: false,
+          params: {
+            kind: 'friend',
+            directConversationId: target.directConversationId,
+            title: target.title,
+            memberIds: target.memberIds,
+          },
+        },
+      });
+      return;
+    }
+
+    navigationRef.navigate('MainTabs', {
+      screen: 'Messages',
+      params: {
+        screen: 'Conversation',
+        initial: false,
+        params: {
+          kind: 'group',
+          groupId: target.groupId,
+          title: target.title,
+          memberIds: target.memberIds,
+        },
+      },
+    });
+  }, [loading, user, navReady, pendingRoute]);
 
   useEffect(() => {
     if (loading || !pushUid) return;

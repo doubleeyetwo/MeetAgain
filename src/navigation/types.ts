@@ -28,7 +28,7 @@ export type ProfileStackParamList = {
 
 export type MainTabParamList = {
   Home: undefined;
-  Messages: undefined;
+  Messages: NavigatorScreenParams<MessagesStackParamList> | undefined;
   CreateEvent:
     | NavigatorScreenParams<EventCreationStackParamList>
     | undefined;

@@ -1,14 +1,26 @@
 export type EventScheduleChangeField = 'date' | 'time' | 'location';
 
+export type NotificationRoute =
+  | { kind: 'event'; eventId: string }
+  | {
+      kind: 'direct_message';
+      directConversationId: string;
+      title: string;
+      memberIds: string[];
+    }
+  | {
+      kind: 'group_message';
+      groupId: string;
+      title: string;
+      memberIds: string[];
+    };
+
 export type ExpoPushMessage = {
   to: string;
   sound: 'default';
   title: string;
   body: string;
-  data: {
-    type: 'event';
-    eventId: string;
-  };
+  data: Record<string, unknown>;
 };
 
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
@@ -105,6 +117,55 @@ export function formatEventChangeNotification(params: {
   };
 }
 
+function truncatePreview(text: string, maxLength = 140): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxLength) return trimmed;
+  return `${trimmed.slice(0, maxLength - 1)}…`;
+}
+
+export function formatDirectMessageNotification(params: {
+  senderName?: string;
+  text?: string;
+  hasImage?: boolean;
+}): { title: string; body: string } {
+  const title =
+    (typeof params.senderName === 'string' && params.senderName.trim()) || 'New Message';
+  const preview = truncatePreview(typeof params.text === 'string' ? params.text : '');
+  const body = preview || (params.hasImage ? 'Sent a photo' : 'Sent a message');
+  return { title, body };
+}
+
+export function formatGroupMessageNotification(params: {
+  groupName?: string;
+  senderName?: string;
+  text?: string;
+  hasImage?: boolean;
+}): { title: string; body: string } {
+  const title =
+    (typeof params.groupName === 'string' && params.groupName.trim()) || 'Group Message';
+  const actor =
+    (typeof params.senderName === 'string' && params.senderName.trim()) || 'Someone';
+  const preview = truncatePreview(typeof params.text === 'string' ? params.text : '');
+  const body = preview
+    ? `${actor}: ${preview}`
+    : `${actor} ${params.hasImage ? 'sent a photo' : 'sent a message'}`;
+  return { title, body };
+}
+
+export function formatNewEventNotification(params: {
+  eventTitle?: string;
+  creatorName?: string;
+}): { title: string; body: string } {
+  const title =
+    (typeof params.eventTitle === 'string' && params.eventTitle.trim()) || 'New Event';
+  const actor =
+    (typeof params.creatorName === 'string' && params.creatorName.trim()) || 'Someone';
+  return {
+    title,
+    body: `${actor} invited you to ${title}`,
+  };
+}
+
 /**
  * Generates a URL-safe idempotency key for a single edit submission.
  */
@@ -134,6 +195,43 @@ export function extractEventIdFromNotificationData(data: unknown): string | null
   return trimmed.length > 0 ? trimmed : null;
 }
 
+/**
+ * Extracts the target navigation route from a notification tap payload.
+ */
+export function extractNotificationRoute(data: unknown): NotificationRoute | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const record = data as Record<string, unknown>;
+
+  if (record.type === 'direct_message') {
+    const directConversationId =
+      typeof record.directConversationId === 'string' ? record.directConversationId.trim() : '';
+    const memberIds = Array.isArray(record.memberIds)
+      ? record.memberIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : [];
+    if (!directConversationId || memberIds.length === 0) return null;
+    const title =
+      typeof record.title === 'string' && record.title.trim() ? record.title.trim() : 'Chat';
+    return { kind: 'direct_message', directConversationId, title, memberIds };
+  }
+
+  if (record.type === 'group_message') {
+    const groupId = typeof record.groupId === 'string' ? record.groupId.trim() : '';
+    const memberIds = Array.isArray(record.memberIds)
+      ? record.memberIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : [];
+    if (!groupId || memberIds.length === 0) return null;
+    const title =
+      typeof record.title === 'string' && record.title.trim() ? record.title.trim() : 'Group';
+    return { kind: 'group_message', groupId, title, memberIds };
+  }
+
+  const eventId = extractEventIdFromNotificationData(data);
+  if (eventId) {
+    return { kind: 'event', eventId };
+  }
+  return null;
+}
+
 export function buildExpoPushMessages(params: {
   recipients: string[];
   settingsByUid: Record<
@@ -142,7 +240,8 @@ export function buildExpoPushMessages(params: {
   >;
   title: string;
   body: string;
-  eventId: string;
+  eventId?: string;
+  data?: Record<string, unknown>;
 }): {
   messages: ExpoPushMessage[];
   sentRecipientIds: string[];
@@ -151,6 +250,7 @@ export function buildExpoPushMessages(params: {
   const messages: ExpoPushMessage[] = [];
   const sentRecipientIds: string[] = [];
   const skippedRecipientIds: string[] = [];
+  const payloadData = params.data ?? { type: 'event', eventId: params.eventId ?? '' };
 
   for (const uid of params.recipients) {
     const settings = params.settingsByUid[uid];
@@ -166,7 +266,7 @@ export function buildExpoPushMessages(params: {
       sound: 'default',
       title: params.title,
       body: params.body,
-      data: { type: 'event', eventId: params.eventId },
+      data: payloadData,
     });
   }
 

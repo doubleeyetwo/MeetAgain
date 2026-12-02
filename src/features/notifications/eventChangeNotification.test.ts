@@ -6,7 +6,11 @@ import {
   buildExpoPushMessages,
   detectChangedScheduleFields,
   extractEventIdFromNotificationData,
+  extractNotificationRoute,
+  formatDirectMessageNotification,
   formatEventChangeNotification,
+  formatGroupMessageNotification,
+  formatNewEventNotification,
   sendExpoPushMessages,
 } from './eventChangeNotification.ts';
 
@@ -152,4 +156,85 @@ test('sendExpoPushMessages skips empty lists and posts non-empty payloads to Exp
   assert.equal(calls, 1);
   assert.equal(capturedUrl, 'https://exp.host/--/api/v2/push/send');
   assert.deepEqual(capturedBody, payload);
+});
+
+test('formatDirectMessageNotification handles text, photo-only, and long previews', () => {
+  assert.deepEqual(
+    formatDirectMessageNotification({ senderName: 'Bob', text: 'Hey, are we still on?' }),
+    { title: 'Bob', body: 'Hey, are we still on?' },
+  );
+  assert.deepEqual(
+    formatDirectMessageNotification({ senderName: 'Bob', text: '', hasImage: true }),
+    { title: 'Bob', body: 'Sent a photo' },
+  );
+  const longResult = formatDirectMessageNotification({
+    senderName: 'Bob',
+    text: 'a'.repeat(160),
+  });
+  assert.equal(longResult.body.length, 140);
+  assert.equal(longResult.body.endsWith('…'), true);
+});
+
+test('formatGroupMessageNotification includes group name, sender, and message or photo', () => {
+  assert.deepEqual(
+    formatGroupMessageNotification({
+      groupName: 'Weekend Crew',
+      senderName: 'Alice',
+      text: 'See you at 5!',
+    }),
+    { title: 'Weekend Crew', body: 'Alice: See you at 5!' },
+  );
+  assert.deepEqual(
+    formatGroupMessageNotification({
+      groupName: 'Weekend Crew',
+      senderName: 'Alice',
+      text: '',
+      hasImage: true,
+    }),
+    { title: 'Weekend Crew', body: 'Alice sent a photo' },
+  );
+});
+
+test('formatNewEventNotification names creator and event title', () => {
+  assert.deepEqual(
+    formatNewEventNotification({ eventTitle: 'Beach Day', creatorName: 'Alice' }),
+    { title: 'Beach Day', body: 'Alice invited you to Beach Day' },
+  );
+});
+
+test('extractNotificationRoute parses event, DM, group, and invalid payloads', () => {
+  assert.deepEqual(extractNotificationRoute({ type: 'event', eventId: 'evt_1' }), {
+    kind: 'event',
+    eventId: 'evt_1',
+  });
+  assert.deepEqual(
+    extractNotificationRoute({
+      type: 'direct_message',
+      directConversationId: 'u1_u2',
+      title: 'Bob',
+      memberIds: ['u1', 'u2'],
+    }),
+    {
+      kind: 'direct_message',
+      directConversationId: 'u1_u2',
+      title: 'Bob',
+      memberIds: ['u1', 'u2'],
+    },
+  );
+  assert.deepEqual(
+    extractNotificationRoute({
+      type: 'group_message',
+      groupId: 'grp_1',
+      title: 'Weekend Crew',
+      memberIds: ['u1', 'u2', 'u3'],
+    }),
+    {
+      kind: 'group_message',
+      groupId: 'grp_1',
+      title: 'Weekend Crew',
+      memberIds: ['u1', 'u2', 'u3'],
+    },
+  );
+  assert.equal(extractNotificationRoute({ type: 'direct_message', memberIds: [] }), null);
+  assert.equal(extractNotificationRoute(null), null);
 });
