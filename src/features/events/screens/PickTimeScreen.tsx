@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, useRef } from 'react';
+import { useCallback, useMemo, useState, useRef, type ComponentRef } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   Pressable,
@@ -96,6 +96,12 @@ function TimeForm(props: ScreenProps) {
   });
 
   const [saving, setSaving] = useState(false);
+  const [isCalendarDragging, setIsCalendarDragging] = useState(false);
+
+  function handleCalendarDragChange(isDragging: boolean) {
+    setIsCalendarDragging(isDragging);
+    props.screen.navigation.setOptions({ gestureEnabled: !isDragging });
+  }
 
   const dateOptions = useMemo(
     () => getDateOptions(range),
@@ -198,9 +204,11 @@ function TimeForm(props: ScreenProps) {
         style={styles.scrollView}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
+        scrollEnabled={!isCalendarDragging}
       >
         <EventMonthCalendar
           onRangeCommit={applyCalendarDayRange}
+          onDragActiveChange={handleCalendarDragChange}
           startDate={times.start}
           endDate={times.end}
           selectableDayKeys={selectableDayKeys}
@@ -270,7 +278,8 @@ const monthOptions = Array.from({ length: 12 }, (_, value) => ({
   label: new Date(2024, value, 1).toLocaleDateString('en-US', { month: 'long' }),
 }));
 
-function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress, onRangeCommit, memberIds }: {
+function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress, onRangeCommit, onDragActiveChange, memberIds }: {
+  onDragActiveChange: (isDragging: boolean) => void;
   startDate: Date;
   endDate: Date;
   selectableDayKeys: ReadonlySet<string>;
@@ -311,6 +320,14 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
     return heldDayKey;
   }
 
+  const dateGridRef = useRef<ComponentRef<typeof View>>(null);
+  const dateGridBounds = useRef<{
+    pageX: number;
+    pageY: number;
+    width: number;
+    height: number;
+  } | null>(null);
+
   const activeDrag = useRef<{
     anchorDayKey: string;
     hoveredDayKey: string;
@@ -342,6 +359,11 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
     const anchorDayKey = getHoldAnchor(heldDayKey);
     const hoveredDayKey = heldDayKey;
     activeDrag.current = { anchorDayKey, hoveredDayKey, hasMoved: false };
+    onDragActiveChange(true);
+    dateGridBounds.current = null;
+    dateGridRef.current?.measure((_x, _y, width, height, pageX, pageY) => {
+      dateGridBounds.current = { pageX, pageY, width, height };
+    });
   }
 
   function finishRangeDrag() {
@@ -351,14 +373,19 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
     activeDrag.current = null;
     setRangePreview(null);
 
+    onDragActiveChange(false);
+
     if (drag.hasMoved === false) return;
 
     onRangeCommit(drag.anchorDayKey, drag.hoveredDayKey);
   }
 
   function cancelRangeDrag() {
+    if (!activeDrag.current) return;
+
     activeDrag.current = null;
     setRangePreview(null);
+    onDragActiveChange(false);
   }
 
   const firstYear = Math.min(startDate.getFullYear(), year);
@@ -374,15 +401,38 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
     getDayAvailability(new Date(year, monthIndex, day), calendars).unknown > 0
   );
   const weekCount = Math.ceil((leadingDays + daysInMonth) / 7);
-  // TODO: Measure the date rows below the weekday headings. Use finger
-  // coordinates and grid bounds from the same coordinate space.
-  // TODO: During an active hold, map the finger to a row and column, then to
-  // a date using week * 7 + column - leadingDays + 1. Ignore gaps, positions
-  // outside the grid, and days outside the current month. Call updateRangeDrag
-  // with the resulting day key.
-  // TODO: Connect touch release to finishRangeDrag. On cancellation, clear
-  // the gesture and preview without committing. onPressOut can also fire
-  // when a press deactivates, so use a release signal that distinguishes it.
+
+  function getDayKeyAtPoint(pageX: number, pageY: number): string | null {
+    const bounds = dateGridBounds.current;
+    if (!bounds) return null;
+
+    const x = pageX - bounds.pageX;
+    const y = pageY - bounds.pageY;
+
+    if (x < 0 || y < 0 || x >= bounds.width || y >= bounds.height) {
+      return null;
+    }
+
+    const gap = 4;
+    const cellWidth = (bounds.width - 6 * gap) / 7;
+    const cellHeight = (bounds.height - (weekCount - 1) * gap) / weekCount;
+
+    const columnStride = cellWidth + gap;
+    const rowStride = cellHeight + gap;
+    const column = Math.floor(x / columnStride);
+    const week = Math.floor(y / rowStride);
+
+    if (x % columnStride >= cellWidth || y % rowStride >= cellHeight) {
+      return null;
+    }
+
+    const dayOfMonth = week * 7 + column - leadingDays + 1;
+    if (dayOfMonth < 1 || dayOfMonth > daysInMonth) return null;
+
+    const dayKey = toDayKey(new Date(year, monthIndex, dayOfMonth));
+    return selectableDayKeys.has(dayKey) ? dayKey : null;
+  }
+
   const shiftMonth = (offset: number) => setMonth((current) =>
     new Date(current.getFullYear(), current.getMonth() + offset, 1)
   );
@@ -418,63 +468,85 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
       <View style={styles.week}>
         {weekdays.map((day) => <Text key={day} style={styles.weekday}>{day}</Text>)}
       </View>
-      {Array.from({ length: weekCount }, (_, week) => (
-        <View key={week} style={styles.week}>
-          {weekdays.map((day, column) => {
-            const date = new Date(year, monthIndex, week * 7 + column - leadingDays + 1);
-            // Compare local calendar days so clock times do not affect the highlight.
-            const dayKey = toDayKey(date);
-            const isCurrentMonth = date.getMonth() === monthIndex;
-            const isSelectable = isCurrentMonth && selectableDayKeys.has(dayKey);
-            const isEndpoint = isCurrentMonth && (dayKey === displayStartDayKey || dayKey === displayEndDayKey);
-            const isRangeInterior = isCurrentMonth && displayStartDayKey < dayKey && dayKey < displayEndDayKey;
-            const availability = isCurrentMonth && calendars
-              ? getDayAvailability(date, calendars)
-              : null;
-            const shade = availability?.shade;
-            const percent = availability?.freePercentage;
-            const dateLabel = date.toLocaleDateString();
-            const availabilityLabel = availability && percent != null
-              ? `${dateLabel}, ${percent.toFixed(1)}% free together, ${availability.unknown} calendars unknown`
-              : availability ? `${dateLabel}, availability unknown` : dateLabel;
-            return (
-              <Pressable
-                key={day}
-                disabled={!isSelectable}
-                // Use onPress for single-day selection, and onLongPress for multi-day selection.
-                onPress={() => onDayPress(dayKey)}
-                onLongPress={() => beginRangeDrag(dayKey)}
-                accessibilityRole={isSelectable ? 'button' : undefined}
-                accessibilityLabel={availabilityLabel}
-                accessibilityState={isSelectable ? { selected: isEndpoint || isRangeInterior } : undefined}
-                style={[
-                  styles.dayCell,
-                  shade && { backgroundColor: colors.freeDay[shade] },
-                  isRangeInterior && styles.rangeInterior,
-                ]}
-              >
-                {/* Draw the endpoint fill over availability and behind the date label. */}
-                {isEndpoint && (
-                  <LinearGradient
-                    colors={gradients.purpleAccent}
-                    {...gradientDirection.horizontal}
-                    style={[StyleSheet.absoluteFill, styles.rangeEndpoint]}
-                  />
-                )}
-                <Text
+      <View
+        ref={dateGridRef}
+        collapsable={false}
+        style={styles.dateGrid}
+        onTouchMove={({ nativeEvent }) => {
+          if (!activeDrag.current) return;
+
+          const dayKey = getDayKeyAtPoint(nativeEvent.pageX, nativeEvent.pageY);
+          if (dayKey != null) {
+            updateRangeDrag(dayKey);
+          }
+        }}
+        onTouchEnd={() => {
+          // Call the existing function that finishes and conditionally commits a drag
+          finishRangeDrag();
+        }}
+        onTouchCancel={() => {
+          // Call the existing function that clears a drag without committing
+          cancelRangeDrag();
+        }}
+      >
+        {Array.from({ length: weekCount }, (_, week) => (
+          <View key={week} style={styles.week}>
+            {weekdays.map((day, column) => {
+              const date = new Date(year, monthIndex, week * 7 + column - leadingDays + 1);
+              // Compare local calendar days so clock times do not affect the highlight.
+              const dayKey = toDayKey(date);
+              const isCurrentMonth = date.getMonth() === monthIndex;
+              const isSelectable = isCurrentMonth && selectableDayKeys.has(dayKey);
+              const isEndpoint = isCurrentMonth && (dayKey === displayStartDayKey || dayKey === displayEndDayKey);
+              const isRangeInterior = isCurrentMonth && displayStartDayKey < dayKey && dayKey < displayEndDayKey;
+              const availability = isCurrentMonth && calendars
+                ? getDayAvailability(date, calendars)
+                : null;
+              const shade = availability?.shade;
+              const percent = availability?.freePercentage;
+              const dateLabel = date.toLocaleDateString();
+              const availabilityLabel = availability && percent != null
+                ? `${dateLabel}, ${percent.toFixed(1)}% free together, ${availability.unknown} calendars unknown`
+                : availability ? `${dateLabel}, availability unknown` : dateLabel;
+              return (
+                <Pressable
+                  key={day}
+                  disabled={!isSelectable}
+                  // Use onPress for single-day selection, and onLongPress for multi-day selection.
+                  onPress={() => onDayPress(dayKey)}
+                  onLongPress={() => beginRangeDrag(dayKey)}
+                  accessibilityRole={isSelectable ? 'button' : undefined}
+                  accessibilityLabel={availabilityLabel}
+                  accessibilityState={isSelectable ? { selected: isEndpoint || isRangeInterior } : undefined}
                   style={[
-                    styles.dayNumber,
-                    !isCurrentMonth && styles.outsideMonth,
-                    isRangeInterior && styles.rangeInteriorNumber,
+                    styles.dayCell,
+                    shade && { backgroundColor: colors.freeDay[shade] },
+                    isRangeInterior && styles.rangeInterior,
                   ]}
                 >
-                  {date.getDate()}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      ))}
+                  {/* Draw the endpoint fill over availability and behind the date label. */}
+                  {isEndpoint && (
+                    <LinearGradient
+                      colors={gradients.purpleAccent}
+                      {...gradientDirection.horizontal}
+                      style={[StyleSheet.absoluteFill, styles.rangeEndpoint]}
+                    />
+                  )}
+                  <Text
+                    style={[
+                      styles.dayNumber,
+                      !isCurrentMonth && styles.outsideMonth,
+                      isRangeInterior && styles.rangeInteriorNumber,
+                    ]}
+                  >
+                    {date.getDate()}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ))}
+      </View>
       {hasUnknownCalendars && (
         <Text style={styles.availabilityLegend}>Some Calendars are unknown</Text>
       )}
@@ -556,6 +628,7 @@ const styles = StyleSheet.create({
   monthHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   monthButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   monthSelectors: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  dateGrid: { gap: 4 },
   week: { flexDirection: 'row', gap: 4 },
   weekday: { flex: 1, textAlign: 'center', paddingVertical: 8, color: colors.white, fontFamily: fontFamily.semibold },
   dayCell: { flex: 1, aspectRatio: 1, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
