@@ -1,5 +1,6 @@
 import { MAX_PLANNING_ENTRIES, validItemPrice, validItems, validTasks } from '@/features/events/eventPlanning';
 import { eventAlert } from '@/features/events/eventAlert';
+import { updateEventRSVP, type RSVPStatus } from '@/features/events/eventRsvpService';
 
 import { useEffect, useState, useRef } from 'react';
 import {
@@ -41,7 +42,7 @@ type SavedEvent = {
   endAt: Timestamp;
   photoURL?: string | null;
   participantIds?: string[];
-  rsvps?: Record<string, 'yes' | 'no'>;
+  rsvps?: Record<string, RSVPStatus>;
   creatorId?: string;
   groupId?: string | null;
   reminderMinutesBefore?: number | null;
@@ -74,6 +75,35 @@ export function UpcomingEventScreen({ navigation, route }: Props) {
   const { user } = useAuth();
 
   const [event, setEvent] = useState<SavedEvent | null>(null);
+  const [rsvpBusy, setRsvpBusy] = useState(false);
+  const rsvpBusyRef = useRef(false);
+  const participantIds = new Set(event?.participantIds);
+  const isParticipant = !!user && participantIds.has(user.uid);
+  const currentRsvp = user ? event?.rsvps?.[user.uid] : undefined;
+
+  // The creator is already a participant. Count each participant once using the live snapshot.
+  const rsvpCounts = { yes: 0, no: 0, pending: 0 };
+  for (const id of participantIds) {
+    rsvpCounts[event?.rsvps?.[id] ?? 'pending'] += 1;
+  }
+
+  const handleRsvp = async (status: RSVPStatus) => {
+    if (!user || !isParticipant || rsvpBusyRef.current || currentRsvp === status) return;
+
+    // Lock immediately so a second press cannot submit before the disabled state renders.
+    rsvpBusyRef.current = true;
+    setRsvpBusy(true);
+    try {
+      await updateEventRSVP(eventId, user.uid, status);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Please try again.';
+      eventAlert('Unable to Update RSVP', message);
+    } finally {
+      rsvpBusyRef.current = false;
+      setRsvpBusy(false);
+    }
+  };
+
   const [draftItems, setDraftItems] = useState<EventItem[]>([]);
   const [draftTasks, setDraftTasks] = useState<EventTask[]>([]);
   const originalRef = useRef<{items: EventItem[]; tasks: EventTask[]} | null>(null);
@@ -511,7 +541,33 @@ const handleSave = async () => {
           </Pressable>
 
           {/* ATTENDEES */}
-          <Text style={styles.sectionHeadingText}>Attendees</Text>
+          <View style={styles.attendeesHeading}>
+            <Text style={styles.sectionHeadingText}>Attendees</Text>
+            {isParticipant && (
+              <View style={styles.rsvpActions}>
+                {([
+                  { status: 'yes', icon: 'thumbs-up', label: 'RSVP Yes' },
+                  { status: 'no', icon: 'thumbs-down', label: 'RSVP No' },
+                ] as const).map(({ status, icon, label }) => {
+                  const selected = currentRsvp === status;
+                  return (
+                    <Pressable
+                      key={status}
+                      onPress={() => handleRsvp(status)}
+                      disabled={rsvpBusy}
+                      hitSlop={10}
+                      accessibilityRole="button"
+                      accessibilityLabel={label}
+                      accessibilityState={{ selected, disabled: rsvpBusy }}
+                      style={[styles.rsvpButton, rsvpBusy && styles.rsvpButtonDisabled]}
+                    >
+                      <Ionicons name={selected ? icon : `${icon}-outline`} size={21} color={colors.white} />
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+          </View>
 
           <ScrollView
             horizontal
@@ -542,6 +598,21 @@ const handleSave = async () => {
               );
             })}
           </ScrollView>
+
+          {isParticipant && (
+            <View style={styles.rsvpSummary}>
+              {[
+                { label: 'Going', count: rsvpCounts.yes, color: colors.freeDay.high },
+                { label: 'Declined', count: rsvpCounts.no, color: '#ff9da8' },
+                { label: 'Pending', count: rsvpCounts.pending, color: colors.linkAccent },
+              ].map(({ label, count, color }) => (
+                <View key={label} style={styles.rsvpSummaryColumn}>
+                  <Text style={[styles.rsvpSummaryCount, { color }]}>{count}</Text>
+                  <Text style={styles.rsvpSummaryLabel}>{label}</Text>
+                </View>
+              ))}
+            </View>
+          )}
 
           {/* REMINDER */}
           <View style={styles.reminderContainer}>
@@ -996,6 +1067,42 @@ const styles = StyleSheet.create({
     color: colors.white,
     fontFamily: fontFamily.regular,
     fontSize: 16,
+  },
+  attendeesHeading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  rsvpActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 18,
+  },
+  rsvpButton: {
+    padding: 3,
+  },
+  rsvpButtonDisabled: {
+    opacity: 0.5,
+  },
+  rsvpSummary: {
+    flexDirection: 'row',
+    backgroundColor: colors.cardDarker,
+    borderRadius: 18,
+    paddingVertical: 8,
+    marginBottom: 12,
+  },
+  rsvpSummaryColumn: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  rsvpSummaryCount: {
+    fontFamily: fontFamily.regular,
+    fontSize: 17,
+  },
+  rsvpSummaryLabel: {
+    fontFamily: fontFamily.regular,
+    fontSize: 13,
+    color: colors.white,
   },
   attendeeRow: {
     marginTop: 10,
