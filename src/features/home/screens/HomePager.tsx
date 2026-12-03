@@ -13,19 +13,16 @@ type Page = 0 | 1;
 export function HomePager() {
   const [page, setPage] = useState<Page>(0);
   const [width, setWidth] = useState(0);
-  const [visit, setVisit] = useState(0);
   const [openRow, setOpenRow] = useState<string | null>(null);
   const focused = useIsFocused();
   const position = useRef(new Animated.Value(0)).current;
 
-  // Clear a revealed action if the tab loses focus and the demo list unmounts.
+  // Clear a revealed action if the tab loses focus and the history screen unmounts.
   useFocusEffect(useCallback(() => () => setOpenRow(null), []));
 
   function selectPage(next: Page) {
     if (next === page) return;
 
-    // A new visit remounts the demo list. Home stays mounted and keeps its state.
-    if (next === 1) setVisit(previous => previous + 1);
     setOpenRow(null);
     setPage(next);
     Animated.timing(position, {
@@ -68,7 +65,7 @@ export function HomePager() {
           </View>
           {width > 0 && focused && (
             <View style={{ width }} pointerEvents={page === 1 ? 'auto' : 'none'} aria-hidden={page !== 1}>
-              <NotificationsScreen key={visit} openRow={openRow} onOpenRowChange={setOpenRow} />
+              <NotificationsScreen openRow={openRow} onOpenRowChange={setOpenRow} />
             </View>
           )}
         </Animated.View>
