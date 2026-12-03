@@ -100,7 +100,6 @@ function TimeForm(props: ScreenProps) {
 
   function handleCalendarDragChange(isDragging: boolean) {
     setIsCalendarDragging(isDragging);
-    props.screen.navigation.setOptions({ gestureEnabled: !isDragging });
   }
 
   const dateOptions = useMemo(
