@@ -8,6 +8,7 @@ import {
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { getFocusedRouteNameFromRoute } from '@react-navigation/native';
 import { AppStackParamList, MainTabParamList } from './types';
+import { TabBarIcon } from './TabBarIcon';
 
 import { HomePager } from '@/features/home/screens/HomePager';
 import { MessagesNavigator } from '@/features/messages/navigation/MessagesNavigator';
@@ -40,8 +41,7 @@ function BottomTabBar({
   }
 
   const renderTab = (
-    routeName: keyof MainTabParamList,
-    iconName: keyof typeof Ionicons.glyphMap
+    routeName: Exclude<keyof MainTabParamList, 'CreateEvent'>,
   ) => {
     const route = state.routes.find(
       (item) => item.name === routeName
@@ -58,6 +58,9 @@ function BottomTabBar({
       <Pressable
         key={routeName}
         onPress={() => navigation.navigate(routeName)}
+        accessibilityRole="tab"
+        accessibilityLabel={routeName}
+        accessibilityState={{ selected: isFocused }}
         style={{
           flex: 1,
           height: 82,
@@ -65,15 +68,7 @@ function BottomTabBar({
           justifyContent: 'center',
         }}
       >
-        <Ionicons
-          name={iconName}
-          size={24}
-          color={
-            isFocused
-              ? colors.primaryAccent
-              : colors.white
-          }
-        />
+        <TabBarIcon tab={routeName} selected={isFocused} />
       </Pressable>
     );
   };
@@ -88,9 +83,9 @@ function BottomTabBar({
         paddingTop: 2,
       }}
     >
-      {renderTab('Home', 'home-outline')}
+      {renderTab('Home')}
 
-      {renderTab('Messages', 'chatbubble-outline')}
+      {renderTab('Messages')}
 
       <View
         style={{
@@ -132,9 +127,9 @@ function BottomTabBar({
         </View>
       </View>
 
-      {renderTab('Calendar', 'calendar-outline')}
+      {renderTab('Calendar')}
 
-      {renderTab('Profile', 'person-outline')}
+      {renderTab('Profile')}
     </View>
   );
 }

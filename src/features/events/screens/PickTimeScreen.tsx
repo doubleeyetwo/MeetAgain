@@ -30,7 +30,8 @@ import {
 import { auth } from '@/config/firebase';
 import { saveEventDetails } from '@/features/events/eventEditingService';
 import { getGoogleCalendarSnapshot, type CalendarSnapshot } from '@/features/calendar/googleCalendar';
-import { getDayAvailability } from '@/features/events/dayAvailability';
+import { availabilityWindows, getDayAvailability } from '@/features/events/dayAvailability';
+import { AvailabilityIcon } from '@/features/events/components/AvailabilityIcon';
 
 import type { EventCreationStackParamList } from '@/features/events/navigation/EventCreationNavigator';
 import type { AppStackParamList } from '@/navigation/types';
@@ -272,6 +273,7 @@ function TimeForm(props: ScreenProps) {
 }
 
 const weekdays = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+const availabilityIconSizes = [11, 19, 14, 11];
 const monthOptions = Array.from({ length: 12 }, (_, value) => ({
   value,
   label: new Date(2024, value, 1).toLocaleDateString('en-US', { month: 'long' }),
@@ -395,9 +397,13 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
   });
   const leadingDays = (month.getDay() + 6) % 7;
   const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
-  // Calendar coverage is continuous, so checking both ends covers the displayed month.
-  const hasUnknownCalendars = calendars !== null && [1, daysInMonth].some((day) =>
-    getDayAvailability(new Date(year, monthIndex, day), calendars).unknown > 0
+  const monthAvailability = useMemo(() => calendars ? Array.from(
+    { length: daysInMonth },
+    (_, index) => getDayAvailability(new Date(year, monthIndex, index + 1), calendars),
+  ) : [], [calendars, daysInMonth, monthIndex, year]);
+  const hasUnknownCalendars = monthAvailability.some(({ unknown }) => unknown > 0);
+  const hasAvailabilityIcons = monthAvailability.some(
+    ({ iconWindows }) => iconWindows.length > 0,
   );
   const weekCount = Math.ceil((leadingDays + daysInMonth) / 7);
 
@@ -498,9 +504,9 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
               const isSelectable = isCurrentMonth && selectableDayKeys.has(dayKey);
               const isEndpoint = isCurrentMonth && (dayKey === displayStartDayKey || dayKey === displayEndDayKey);
               const isRangeInterior = isCurrentMonth && displayStartDayKey < dayKey && dayKey < displayEndDayKey;
-              const availability = isCurrentMonth && calendars
-                ? getDayAvailability(date, calendars)
-                : null;
+              const availability = isCurrentMonth ? monthAvailability[date.getDate() - 1] : undefined;
+              const isHighlighted = isEndpoint || isRangeInterior;
+              const iconWindows = isHighlighted ? undefined : availability?.iconWindows;
               const shade = availability?.shade;
               const percent = availability?.freePercentage;
               const dateLabel = date.toLocaleDateString();
@@ -515,8 +521,10 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
                   onPress={() => onDayPress(dayKey)}
                   onLongPress={() => beginRangeDrag(dayKey)}
                   accessibilityRole={isSelectable ? 'button' : undefined}
-                  accessibilityLabel={availabilityLabel}
-                  accessibilityState={isSelectable ? { selected: isEndpoint || isRangeInterior } : undefined}
+                  accessibilityLabel={iconWindows?.length
+                    ? `${availabilityLabel}, suggested windows: ${iconWindows.join(', ')}`
+                    : availabilityLabel}
+                  accessibilityState={isSelectable ? { selected: isHighlighted } : undefined}
                   style={[
                     styles.dayCell,
                     shade && { backgroundColor: colors.freeDay[shade] },
@@ -540,12 +548,29 @@ function EventMonthCalendar({ startDate, endDate, selectableDayKeys, onDayPress,
                   >
                     {date.getDate()}
                   </Text>
+                  {!!iconWindows?.length && (
+                    <View style={styles.availabilityIcons} pointerEvents="none" accessible={false}>
+                      {iconWindows.map((window) => (
+                        <AvailabilityIcon key={window} window={window} size={availabilityIconSizes[iconWindows.length] ?? 11} />
+                      ))}
+                    </View>
+                  )}
                 </Pressable>
               );
             })}
           </View>
         ))}
       </View>
+      {hasAvailabilityIcons && (
+        <View style={styles.iconLegend}>
+          {availabilityWindows.map(({ label }) => (
+            <View key={label} style={styles.legendEntry}>
+              <AvailabilityIcon window={label} size={14} />
+              <Text style={styles.legendLabel}>{label}</Text>
+            </View>
+          ))}
+        </View>
+      )}
       {hasUnknownCalendars && (
         <Text style={styles.availabilityLegend}>Some Calendars are unknown</Text>
       )}
@@ -631,10 +656,14 @@ const styles = StyleSheet.create({
   week: { flexDirection: 'row', gap: 4 },
   weekday: { flex: 1, textAlign: 'center', paddingVertical: 8, color: colors.white, fontFamily: fontFamily.semibold },
   dayCell: { flex: 1, aspectRatio: 1, borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
+  availabilityIcons: { flexDirection: 'row', justifyContent: 'center', gap: 1 },
+  iconLegend: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', columnGap: spacing.sm, marginTop: spacing.xs },
+  legendEntry: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  legendLabel: { color: colors.white, fontFamily: fontFamily.regular, fontSize: 12 },
   rangeEndpoint: { borderRadius: 5 },
   rangeInterior: { backgroundColor: '#C1AAD6' },
   rangeInteriorNumber: { color: colors.purpleAccentGradientEnd },
-  availabilityLegend: { color: colors.white, opacity: 0.75, fontFamily: fontFamily.regular, fontSize: 12, marginTop: spacing.xs },
+  availabilityLegend: { color: colors.white, opacity: 0.75, fontFamily: fontFamily.regular, fontSize: 12, marginTop: spacing.xs, textAlign: 'center' },
   dayNumber: { color: colors.white, fontFamily: fontFamily.semibold, fontSize: 15 },
   outsideMonth: { opacity: 0.38 },
 
