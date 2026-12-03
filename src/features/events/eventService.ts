@@ -9,6 +9,7 @@ import {
 } from 'firebase/firestore';
 
 import { db } from '@/config/firebase';
+import { notifyNewEvent } from '@/features/notifications/notificationDispatcher';
 import type { EventItem, EventTask } from '@/types/models';
 
 type CreateEventInput = {
@@ -31,12 +32,13 @@ type CreateEventInput = {
 export async function createEvent(input: CreateEventInput) {
   validatePlanning(input.items, input.tasks);
   const eventRef = doc(collection(db, 'events'));
+  const eventTitle = input.title.trim() || 'Untitled Event';
 
   await setDoc(eventRef, {
     creatorId: input.creatorId,
     // The review screen presents this fallback when the title is blank, so
     // persist the same value accepted by the event rules.
-    title: input.title.trim() || 'Untitled Event',
+    title: eventTitle,
     category: input.category,
     description: input.description,
     startAt: Timestamp.fromDate(new Date(input.startAt)),
@@ -53,6 +55,13 @@ export async function createEvent(input: CreateEventInput) {
     photoURL: input.photoURL,
     location: input.location,
   });
+
+  void notifyNewEvent({
+    eventId: eventRef.id,
+    creatorId: input.creatorId,
+    eventTitle,
+    participantIds: input.participantIds,
+  }).catch(() => {});
 
   return eventRef.id;
 }

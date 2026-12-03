@@ -13,6 +13,7 @@ import {
   getDoc,
 } from 'firebase/firestore';
 import { db } from '@/config/firebase';
+import { notifyDirectMessage } from '@/features/notifications/notificationDispatcher';
 
 export async function sendDirectMessage(
   conversationId: string,
@@ -64,6 +65,14 @@ export async function sendDirectMessage(
     ...(imageDataUrl ? { imageDataUrl } : {}),
     createdAt: serverTimestamp(),
   });
+
+  void notifyDirectMessage({
+    conversationId,
+    senderId,
+    memberIds: friendship.memberIds as string[],
+    text: trimmedText,
+    hasImage: Boolean(imageDataUrl),
+  }).catch(() => {});
 }
 
 export function watchDirectMessages(

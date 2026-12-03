@@ -18,6 +18,7 @@ export type ProfileStackParamList = {
   Friends: undefined;
   EditProfile: undefined;
   Settings: undefined;
+  NotificationSettings: undefined;
   PrivacySettings: undefined;
   ChangePassword: undefined;
   OtherProfile: { uid: string };
@@ -27,7 +28,7 @@ export type ProfileStackParamList = {
 
 export type MainTabParamList = {
   Home: undefined;
-  Messages: undefined;
+  Messages: NavigatorScreenParams<MessagesStackParamList> | undefined;
   CreateEvent:
     | NavigatorScreenParams<EventCreationStackParamList>
     | undefined;

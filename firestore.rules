@@ -1050,6 +1050,54 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['enabled'])
         && request.resource.data.enabled == true;
     }
+    // Push notification opt-in and Expo push token are private to the owner.
+    match /notificationSettings/{userId} {
+      function validNotificationSettings() {
+        return request.resource.data.keys().hasAll(['enabled', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['enabled', 'expoPushToken', 'updatedAt'])
+          && request.resource.data.enabled is bool
+          && request.resource.data.updatedAt == request.time
+          && (!request.resource.data.keys().hasAny(['expoPushToken'])
+            || request.resource.data.expoPushToken == null
+            || (request.resource.data.expoPushToken is string
+              && request.resource.data.expoPushToken.size() <= 255
+              && request.resource.data.expoPushToken.matches('^ExponentPushToken\\[[A-Za-z0-9_-]+\\]$')));
+      }
+      allow get: if request.auth != null;
+      allow delete: if request.auth != null && request.auth.uid == userId;
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && validNotificationSettings();
+    }
+    match /notifications/{notificationId} {
+      allow get, list: if request.auth != null
+        && resource.data.recipientId == request.auth.uid;
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasAll(['recipientId', 'eventId', 'type', 'title', 'body', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['recipientId', 'eventId', 'type', 'title', 'body', 'createdAt'])
+        && request.resource.data.type == 'event'
+        && request.resource.data.recipientId is string
+        && request.resource.data.recipientId != request.auth.uid
+        && request.resource.data.eventId is string
+        && request.resource.data.eventId.size() > 0
+        && request.resource.data.eventId.size() <= 128
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 150
+        && request.resource.data.body is string
+        && request.resource.data.body.size() > 0
+        && request.resource.data.body.size() <= 500
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/events/$(request.resource.data.eventId))
+        && get(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.creatorId == request.auth.uid
+        && request.resource.data.recipientId in get(/databases/$(database)/documents/events/$(request.resource.data.eventId)).data.participantIds;
+      allow update: if request.auth != null
+        && resource.data.recipientId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt'])
+        && request.resource.data.readAt == request.time;
+      allow delete: if request.auth != null
+        && resource.data.recipientId == request.auth.uid;
+    }
     // A MeetNow status is a single expiry timestamp other people may read.
     // It stays out of the user document because that document is owner-only,
     // the same reason friend totals live in their own collection.
