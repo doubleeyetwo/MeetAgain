@@ -96,6 +96,7 @@ export function EventCreationNavigator() {
         component={SelectMembersScreen}
       />
       <Stack.Screen
+        options={{ gestureEnabled: true, fullScreenGestureEnabled: false }}
         name="PickTime"
         component={PickTimeScreen}
       />

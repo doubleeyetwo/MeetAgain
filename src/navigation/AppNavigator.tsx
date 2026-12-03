@@ -209,6 +209,7 @@ export function AppNavigator() {
       />
 
       <Stack.Screen
+        options={{ gestureEnabled: true, fullScreenGestureEnabled: false }}
         name="EditEventTime"
         component={EditEventTimeScreen}
       />
