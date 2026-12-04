@@ -185,7 +185,7 @@ function MainTabs() {
       screenOptions={{
         headerShown: false,
         sceneStyle: {
-          backgroundColor: colors.bg,
+          backgroundColor: colors.bgEnd,
         },
       }}
     >
@@ -222,6 +222,7 @@ export function AppNavigator() {
     <Stack.Navigator
       screenOptions={{
         headerShown: false,
+        fullScreenGestureEnabled: false,
         contentStyle: {
           backgroundColor: colors.bg,
         },

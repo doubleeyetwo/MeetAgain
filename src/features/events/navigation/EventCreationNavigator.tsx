@@ -81,7 +81,7 @@ export function EventCreationNavigator() {
   return (
     <Stack.Navigator
       initialRouteName="EventTemplates"
-      screenOptions={{ headerShown: false }}
+      screenOptions={{ headerShown: false, fullScreenGestureEnabled: false }}
     >
       <Stack.Screen
         name="EventTemplates"

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Image, Modal, Pressable, StyleSheet, Text, View, TextInput } from 'react-native';
+import { ActivityIndicator, Animated, Easing, FlatList, Image, Keyboard, Modal, Platform, Pressable, StyleSheet, Text, View, TextInput } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { NativeStackScreenProps, type NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { doc, getDoc, collection, onSnapshot, query, where, } from 'firebase/firestore';
 import { db } from '@/config/firebase';
@@ -50,6 +50,8 @@ export function ConversationScreen({ navigation, route }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [attachment, setAttachment] = useState<Attachment | null>(null);
   const [fullscreenPhoto, setFullscreenPhoto] = useState<string | null>(null);
+  const insets = useSafeAreaInsets();
+  const keyboardTranslateY = useRef(new Animated.Value(0)).current;
   const sendLock = useRef(false);
   const pickLock = useRef(false);
   const groupRedirecting = useRef(false);
@@ -65,6 +67,36 @@ export function ConversationScreen({ navigation, route }: Props) {
   const canPostToGroup = kind === 'group' && !!groupId;
   const [groupAccess, setGroupAccess] = useState<{ key: string; state: 'checking' | 'ready' | 'cleanup' | 'unavailable', photoUri?: string }>({ key: conversationKey, state: 'checking' });
   const groupReady = kind !== 'group' || (groupAccess.key === conversationKey && groupAccess.state === 'ready');
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const keyboardEasing = Easing.bezier(0.38, 0.7, 0.125, 1);
+
+    const showSub = Keyboard.addListener(showEvent, (event) => {
+      const offset = Math.max(0, event.endCoordinates.height - insets.bottom);
+      Animated.timing(keyboardTranslateY, {
+        toValue: -offset,
+        duration: event.duration && event.duration > 0 ? event.duration : 250,
+        easing: keyboardEasing,
+        useNativeDriver: Platform.OS !== 'web',
+      }).start();
+    });
+
+    const hideSub = Keyboard.addListener(hideEvent, (event) => {
+      Animated.timing(keyboardTranslateY, {
+        toValue: 0,
+        duration: event.duration && event.duration > 0 ? event.duration : 250,
+        easing: keyboardEasing,
+        useNativeDriver: Platform.OS !== 'web',
+      }).start();
+    });
+
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [insets.bottom, keyboardTranslateY]);
   const [groupEvents, setGroupEvents] = useState<
   {
     creatorId: string;
@@ -421,7 +453,7 @@ useEffect(() => {
       <SafeAreaView style={styles.root} edges={['top', 'left', 'right', 'bottom']}>
         <View style={styles.header}>
           <Pressable accessibilityRole="button" accessibilityLabel="Go back to messages" hitSlop={12}
-          onPress={() => navigation.navigate('MessageList')}
+          onPress={() => (navigation.canGoBack() ? navigation.popToTop() : navigation.navigate('MessageList'))}
           style={styles.side}>
             <Ionicons name="chevron-back" size={25} color={colors.white} />
           </Pressable>
@@ -449,22 +481,28 @@ useEffect(() => {
           <View style={styles.side} />
         </View>
         {/* LOAD MESSAGES HERE */}
-        <View style={{ flex: 1 }}>
-          {messagesLoading ? (
-            <ActivityIndicator color={colors.white} />
-          ) : messagesError ? (
-            <Text accessibilityRole="alert" style={{ color: '#FFB4AB', padding: 16 }}>
-              {messagesError}
-            </Text>
-          ) : timeline.length === 0 ? (
-            <Text style={styles.emptyText}>
-              No messages yet. Start the conversation!
-            </Text>
-          ) : (
-            <FlatList
-              key={conversationKey}
-              inverted
-              data={timeline}
+        <View style={styles.chatBody}>
+          <Animated.View style={[styles.root, { transform: [{ translateY: keyboardTranslateY }] }]}>
+          <View style={{ flex: 1 }}>
+            {messagesLoading ? (
+              <ActivityIndicator color={colors.white} />
+            ) : messagesError ? (
+              <Text accessibilityRole="alert" style={{ color: '#FFB4AB', padding: 16 }}>
+                {messagesError}
+              </Text>
+            ) : timeline.length === 0 ? (
+              <View style={styles.emptyState}>
+                <Text style={styles.emptyText}>
+                  No messages yet. Start the conversation!
+                </Text>
+              </View>
+            ) : (
+              <FlatList
+                key={conversationKey}
+                inverted
+                keyboardDismissMode="interactive"
+                keyboardShouldPersistTaps="handled"
+                data={timeline}
               // Offset zero is the newest end of the inverted list.
               maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 24 }}
               keyExtractor={(row) => row.key}
@@ -515,14 +553,22 @@ useEffect(() => {
                     <LinearGradient
                       colors={isOwnMessage ? gradients.purpleAccent : [colors.cardDarker, colors.cardDarker]}
                       {...gradientDirection.horizontal}
-                      style={[styles.messageBubble, isOwnMessage && styles.ownMessageBubble]}
+                      style={[
+                        styles.messageBubble,
+                        message.imageDataUrl && styles.mediaBubble,
+                        isOwnMessage && styles.ownMessageBubble,
+                      ]}
                     >
                       {message.imageDataUrl ? (
                         <Pressable accessibilityRole="button" accessibilityLabel="View photo full screen" onPress={() => setFullscreenPhoto(message.imageDataUrl!)}>
                           <Image source={{ uri: message.imageDataUrl }} style={styles.messageImage} resizeMode="cover" />
                         </Pressable>
                       ) : null}
-                      {message.text ? <Text style={styles.messageText}>{message.text}</Text> : null}
+                      {message.text ? (
+                        <Text style={[styles.messageText, message.imageDataUrl && styles.mediaCaption]}>
+                          {message.text}
+                        </Text>
+                      ) : null}
                     </LinearGradient>
                   );
                 }
@@ -558,6 +604,14 @@ useEffect(() => {
           <Text accessibilityRole="alert" style={{ color: '#FFB4AB', padding: 16 }}>
             {sendError}
           </Text>
+        ) : null}
+        {menuOpen ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close attachment menu"
+            onPress={() => setMenuOpen(false)}
+            style={styles.menuBackdrop}
+          />
         ) : null}
         {menuOpen ? (
           <View style={styles.attachmentMenu}>
@@ -628,6 +682,8 @@ useEffect(() => {
             )}
           </Pressable>
         </View>
+          </Animated.View>
+        </View>
         <PollCreationModal visible={pollOpen} onClose={() => setPollOpen(false)} onPost={handlePostPoll} />
         {/* Mounting per poll starts each opening on the voting view with no leftover choice. */}
         {votingPoll && groupId && user ? (
@@ -641,12 +697,16 @@ useEffect(() => {
         ) : null}
       </SafeAreaView>
       <Modal visible={fullscreenPhoto !== null} transparent onRequestClose={() => setFullscreenPhoto(null)} animationType="fade">
-        <View style={styles.photoModal}>
+        <Pressable style={styles.photoModal} onPress={() => setFullscreenPhoto(null)}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close photo" onPress={() => setFullscreenPhoto(null)} style={styles.closePhoto}>
             <Ionicons name="close" size={30} color={colors.white} />
           </Pressable>
-          {fullscreenPhoto ? <Image source={{ uri: fullscreenPhoto }} style={styles.fullscreenImage} resizeMode="contain" /> : null}
-        </View>
+          {fullscreenPhoto ? (
+            <Pressable onPress={(event) => event.stopPropagation()} style={styles.fullscreenImageFrame}>
+              <Image source={{ uri: fullscreenPhoto }} style={styles.fullscreenImage} resizeMode="contain" />
+            </Pressable>
+          ) : null}
+        </Pressable>
       </Modal>
     </LinearGradient>
   );
@@ -654,6 +714,7 @@ useEffect(() => {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
+  chatBody: { flex: 1, overflow: 'hidden' },
   header: { height: 58, paddingHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center' },
   side: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center' },
   title: { ...text.title, flex: 1, color: colors.white, textAlign: 'center' },
@@ -662,9 +723,9 @@ const styles = StyleSheet.create({
   // Let long titles truncate within the space between the avatar and chevron.
   groupTitle: { ...text.title, flexShrink: 1, color: colors.white },
   avatarFallback: { alignItems: 'center', justifyContent: 'center' },
-  emptyState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.md, paddingBottom: 48 },
+  emptyState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingBottom: 48 },
   emptyIcon: { width: 60, height: 60, borderRadius: 30, backgroundColor: colors.cardDarker, alignItems: 'center', justifyContent: 'center' },
-  emptyText: { ...text.body, color: 'rgba(244,241,247,0.8)', fontSize: 16 },
+  emptyText: { ...text.body, color: 'rgba(244,241,247,0.8)', fontSize: 16, textAlign: 'center' },
   stateText: { ...text.body, color: colors.white, textAlign: 'center', lineHeight: 21, paddingHorizontal: spacing.lg, paddingBottom: spacing.sm },
   errorText: { ...text.body, color: '#ffb7b7', paddingHorizontal: spacing.lg, paddingBottom: spacing.sm, textAlign: 'center' },
   composer: {
@@ -677,6 +738,8 @@ const styles = StyleSheet.create({
     padding: spacing.sm,
     borderRadius: 24,
     backgroundColor: colors.cardDarker,
+    zIndex: 20,
+    elevation: 20,
   },
   messageInput: {
     // The input fills the space left over beside the fixed-size button.
@@ -715,12 +778,15 @@ const styles = StyleSheet.create({
     borderRadius: 18,
   },
   ownMessageBubble: { alignSelf: 'flex-end' },
+  mediaBubble: { paddingHorizontal: 2, paddingVertical: 2 },
   messageText: {
     ...text.body,
     color: colors.white,
   },
-  messageImage: { width: 200, maxWidth: '100%', height: 200, borderRadius: 12, marginBottom: 4 },
-  attachmentMenu: { alignSelf: 'flex-start', width: 240, maxWidth: '90%', marginHorizontal: spacing.md, marginBottom: spacing.sm, padding: spacing.xs, borderRadius: 18, backgroundColor: colors.cardDarker },
+  mediaCaption: { paddingHorizontal: 9, paddingTop: 6, paddingBottom: 5 },
+  messageImage: { width: 200, maxWidth: '100%', height: 200, borderRadius: 16 },
+  menuBackdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 10 },
+  attachmentMenu: { alignSelf: 'flex-start', width: 240, maxWidth: '90%', marginHorizontal: spacing.md, marginBottom: spacing.sm, padding: spacing.xs, borderRadius: 18, backgroundColor: colors.cardDarker, zIndex: 20, elevation: 20 },
   menuRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.md },
   menuText: { ...text.body, color: colors.white, flex: 1 },
   attachmentPreview: { marginHorizontal: spacing.md, marginBottom: spacing.sm, padding: spacing.sm, borderRadius: 14, backgroundColor: colors.cardDarker, flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
@@ -729,5 +795,6 @@ const styles = StyleSheet.create({
   addButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   photoModal: { flex: 1, backgroundColor: '#100A1B', justifyContent: 'center' },
   closePhoto: { position: 'absolute', top: 48, right: 20, zIndex: 1, padding: 8 },
-  fullscreenImage: { width: '100%', height: '80%' },
+  fullscreenImageFrame: { width: '100%', height: '70%' },
+  fullscreenImage: { width: '100%', height: '100%' },
 });
