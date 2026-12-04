@@ -102,6 +102,7 @@ export function ConversationScreen({ navigation, route }: Props) {
     creatorId: string;
     id: string;
     title: string;
+    category?: string;
     startAt: Date;
     endAt: Date;
     location?: string;
@@ -135,6 +136,7 @@ useEffect(() => {
             creatorId: data.creatorId,
             id: eventDoc.id,
             title: data.title,
+            category: typeof data.category === 'string' ? data.category : 'Other',
             startAt: data.startAt.toDate(),
             endAt: data.endAt.toDate(),
             createdAtMs: data.createdAt?.toMillis() ?? null,
@@ -523,6 +525,8 @@ useEffect(() => {
                         ?.navigate('EventDetails', { eventId: event.id })}
                     >
                       <EventChatCard
+                        eventId={event.id}
+                        category={event.category}
                         title={event.title}
                         photoURL={event.photoURL}
                         date={event.startAt.toLocaleDateString()}
