@@ -322,6 +322,7 @@ const handleSave = async () => {
     location: event.location ?? '',
     startAt: event.startAt.toDate().toISOString(),
     endAt: event.endAt.toDate().toISOString(),
+    participantIds: event.participantIds ?? [],
   } : null;
 
   const openEditRoute = (target: 'EditEventDetails' | 'EditEventLocation' | 'EditEventTime') => {

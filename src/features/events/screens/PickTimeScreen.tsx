@@ -222,7 +222,7 @@ function TimeForm(props: ScreenProps) {
           endDate={times.end}
           selectableDayKeys={selectableDayKeys}
           onDayPress={handleCalendarDayPress}
-          memberIds={props.mode === 'create' ? props.screen.route.params.selectedMemberIds : []}
+          memberIds={props.mode === 'create' ? props.screen.route.params.selectedMemberIds : (props.screen.route.params.participantIds ?? [])}
         />
 
         <View style={styles.timeCard}>

@@ -70,6 +70,7 @@ export type SavedEventEditParams = {
   location?: string;
   startAt?: string;
   endAt?: string;
+  participantIds?: string[];
 };
 
 export type AppStackParamList = {

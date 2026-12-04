@@ -267,11 +267,22 @@ export async function saveEventPlanningDraft(
     const update: Record<string, unknown> = {};
 
     if (!same(currentItems, draft.items)) {
-      update.items = draft.items;
+      update.items = draft.items.map(({ id, name, price, completed, assigneeId }) => ({
+        id,
+        name,
+        price,
+        completed,
+        assigneeId,
+      }));
     }
 
     if (!same(currentTasks, draft.tasks)) {
-      update.tasks = draft.tasks;
+      update.tasks = draft.tasks.map(({ id, name, completed, assigneeId }) => ({
+        id,
+        name,
+        completed,
+        assigneeId,
+      }));
     }
 
     if (Object.keys(update).length === 0) {
