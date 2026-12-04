@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Image, Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
 
 import { colors, spacing, text } from '@/theme';
@@ -14,6 +15,8 @@ export type PhotoTile = {
   // Read by screen readers, and shown on the tile when it has no photo.
   label: string;
   photoUri?: string | null;
+  title?: string;
+  dateText?: string;
 };
 
 type PhotoTileGridProps = {
@@ -40,6 +43,7 @@ export function PhotoTileGrid({ tiles, onPressTile, selectedId, style }: PhotoTi
           {row.map((tile, cellIndex) => {
             if (!tile) return <View key={`empty-${cellIndex}`} style={styles.spacer} />;
             const selected = tile.id === selectedId;
+            const hasOverlay = Boolean(tile.title || tile.dateText);
             return (
               <Pressable
                 key={tile.id}
@@ -51,11 +55,41 @@ export function PhotoTileGrid({ tiles, onPressTile, selectedId, style }: PhotoTi
               >
                 {tile.photoUri ? (
                   <Image source={{ uri: tile.photoUri }} style={styles.image} resizeMode="cover" />
-                ) : (
+                ) : null}
+                {hasOverlay ? (
+                  <LinearGradient
+                    colors={
+                      tile.photoUri
+                        ? ['transparent', 'rgba(13, 10, 18, 0.12)', 'rgba(13, 10, 18, 0.88)']
+                        : ['rgba(16, 10, 27, 0.08)', 'rgba(13, 10, 18, 0.42)']
+                    }
+                    locations={tile.photoUri ? [0, 0.45, 1] : [0, 1]}
+                    style={[styles.eventOverlay, tile.photoUri ? styles.eventOverlayAbsolute : undefined]}
+                  >
+                    {tile.title ? (
+                      <Text style={styles.eventTitle} numberOfLines={1}>
+                        {tile.title}
+                      </Text>
+                    ) : null}
+                    {tile.dateText ? (
+                      <View style={styles.eventDateRow}>
+                        <Ionicons name="calendar-outline" size={9} color="rgba(244, 241, 247, 0.82)" />
+                        <Text
+                          style={styles.eventDateText}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.8}
+                        >
+                          {tile.dateText}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </LinearGradient>
+                ) : !tile.photoUri ? (
                   <View style={styles.fallback}>
                     <Text style={styles.fallbackText} numberOfLines={3}>{tile.label}</Text>
                   </View>
-                )}
+                ) : null}
               </Pressable>
             );
           })}
@@ -93,6 +127,40 @@ const styles = StyleSheet.create({
   selected: { borderWidth: 2, borderColor: colors.purpleAccentGradientStart },
   pressed: { opacity: 0.85 },
   image: { width: '100%', height: '100%' },
+  eventOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    paddingHorizontal: 7,
+    paddingBottom: 6,
+    paddingTop: 12,
+    gap: 2,
+  },
+  eventOverlayAbsolute: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  eventTitle: {
+    ...text.body,
+    fontSize: 11,
+    lineHeight: 14,
+    fontWeight: '700',
+    color: colors.white,
+  },
+  eventDateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  eventDateText: {
+    ...text.body,
+    fontSize: 9.5,
+    lineHeight: 12,
+    color: 'rgba(244, 241, 247, 0.82)',
+    flexShrink: 1,
+  },
   fallback: {
     flex: 1,
     justifyContent: 'center',

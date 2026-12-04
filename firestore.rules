@@ -776,6 +776,10 @@ service cloud.firestore {
           && validParticipants(event)
           && validGroup(event)
           && event.status in ['draft', 'polling', 'confirmed', 'cancelled']
+          && (!event.keys().hasAny(['reminderMinutesBefore'])
+            || event.reminderMinutesBefore == null
+            || (event.reminderMinutesBefore is int
+              && event.reminderMinutesBefore in [30, 60, 120, 1440]))
           && event.createdAt == request.time
           && event.updatedAt == request.time;
       }
@@ -923,7 +927,7 @@ service cloud.firestore {
           && after.diff(before).affectedKeys().hasOnly([uid])
           && after.keys().hasOnly(resource.data.participantIds)
           && after.keys().size() <= resource.data.participantIds.size()
-          && after.get(uid, '') in ['yes', 'no'];
+          && after.get(uid, '') in ['yes', 'no', 'pending'];
       }
 
       // Details edits cannot alter invitations, ownership, RSVP, or planning.
@@ -932,13 +936,14 @@ service cloud.firestore {
         return request.resource.data.updatedAt == request.time
           && changed.hasOnly([
             'title', 'category', 'description', 'photoURL',
-            'location', 'startAt', 'endAt', 'updatedAt'
+            'location', 'startAt', 'endAt', 'reminderMinutesBefore',
+            'updatedAt'
           ])
           && changed.hasAny([
             'title', 'category', 'description', 'photoURL',
-            'location', 'startAt', 'endAt'
+            'location', 'startAt', 'endAt', 'reminderMinutesBefore'
           ])
-          && (isEventCreator() || !changed.hasAny(['location', 'startAt', 'endAt']));
+          && (isEventCreator() || !changed.hasAny(['location', 'startAt', 'endAt', 'reminderMinutesBefore']));
       }
 
       function validDetailsEdit() {
@@ -963,6 +968,11 @@ service cloud.firestore {
               && data.location.keys().hasOnly(['name', 'address'])
               && (!data.location.keys().hasAny(['address'])
                 || (data.location.address is string && data.location.address.size() <= 2000))))
+          && (!changed.hasAny(['reminderMinutesBefore'])
+            || !data.keys().hasAny(['reminderMinutesBefore'])
+            || data.reminderMinutesBefore == null
+            || (data.reminderMinutesBefore is int
+              && data.reminderMinutesBefore in [30, 60, 120, 1440]))
           && data.startAt is timestamp
           && data.endAt is timestamp
           && data.endAt > data.startAt;
@@ -979,7 +989,7 @@ service cloud.firestore {
         && (
           (eventChangedFields().hasOnly(['rsvps']) && validRSVPUpdate())
           || (eventIsUpcoming() && (
-            (eventChangedFields().hasAny(['title', 'category', 'description', 'photoURL', 'location', 'startAt', 'endAt'])
+            (eventChangedFields().hasAny(['title', 'category', 'description', 'photoURL', 'location', 'startAt', 'endAt', 'reminderMinutesBefore'])
               && validDetailsEdit())
             || (eventChangedFields().hasAny(['items', 'tasks'])
               && planningFieldsOnly()

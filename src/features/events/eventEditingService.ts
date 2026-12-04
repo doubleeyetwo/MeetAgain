@@ -39,6 +39,7 @@ type EditableEvent = {
   location?: string | { name: string; address?: string };
   startAt: Timestamp;
   endAt: Timestamp;
+  reminderMinutesBefore?: number | null;
   items?: EventItem[];
   tasks?: EventTask[];
 };
@@ -51,6 +52,7 @@ export type EventDetailsDraft = {
   location?: string | { name: string; address?: string };
   startAt?: Timestamp;
   endAt?: Timestamp;
+  reminderMinutesBefore?: number | null;
 };
 
 const canonical = (value: unknown): unknown => {
@@ -370,6 +372,7 @@ async function dispatchEventChangeNotifications(
  * - Location
  * - Start time
  * - End time
+ * - Reminder
  *
  * This does not modify invitations, RSVP responses,
  * items, tasks, or event ownership.
@@ -391,6 +394,7 @@ export async function saveEventDetails(
     'location',
     'startAt',
     'endAt',
+    'reminderMinutesBefore',
   ];
 
   const requestedKeys = Object.keys(changes);
@@ -425,11 +429,11 @@ export async function saveEventDetails(
     if (
       !isCreator &&
       requestedKeys.some((key) =>
-        ['location', 'startAt', 'endAt'].includes(key)
+        ['location', 'startAt', 'endAt', 'reminderMinutesBefore'].includes(key)
       )
     ) {
       throw new Error(
-        'Only the event creator can edit the date, time, or location.'
+        'Only the event creator can edit the date, time, location, or reminder.'
       );
     }
 
@@ -507,6 +511,17 @@ export async function saveEventDetails(
           ).name !== 'string')
       ) {
         throw new Error('Invalid event location.');
+      }
+    }
+
+    if (update.reminderMinutesBefore !== undefined) {
+      const validReminders = [30, 60, 120, 1440];
+      if (
+        update.reminderMinutesBefore !== null &&
+        (typeof update.reminderMinutesBefore !== 'number' ||
+          !validReminders.includes(update.reminderMinutesBefore))
+      ) {
+        throw new Error('Invalid event reminder.');
       }
     }
 

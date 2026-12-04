@@ -3,7 +3,9 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { useFocusEffect } from '@react-navigation/native';
 
 import { PhotoTile, PhotoTileGrid, TileGridMessage } from '@/components/PhotoTileGrid';
+import { formatEventDate } from '@/features/events/eventTimes';
 import { fetchLatestMemoryPhoto, fetchPastEvents } from '@/features/events/pastEventService';
+import { getCategoryDefaultPhotoUri } from '@/features/home/eventBackgrounds';
 import { colors, spacing, text } from '@/theme';
 
 type PastEventsGridProps = {
@@ -35,18 +37,34 @@ export function PastEventsGrid({ profileUid, viewerUid, emptyMessage, onOpenEven
       (async () => {
         try {
           const events = await fetchPastEvents(profileUid, viewerUid);
-          // A tile shows the event's newest memory, then its cover photo, then its title.
+          // A tile shows the newest memory, then cover photo, then built-in category photo, then its title.
           const memoryPhotos = await Promise.all(
             events.map((event) => fetchLatestMemoryPhoto(event.id).catch(() => null)),
           );
           if (!active) return;
           setLoaded({
             key: loadKey,
-            tiles: events.map((event, index) => ({
-              id: event.id,
-              label: event.title || 'Untitled Event',
-              photoUri: memoryPhotos[index] ?? event.photoURL ?? null,
-            })),
+            tiles: events.map((event, index) => {
+              const title = event.title || 'Untitled Event';
+              const dateText =
+                event.startAt?.toDate && event.endAt?.toDate
+                  ? formatEventDate({
+                      start: event.startAt.toDate(),
+                      end: event.endAt.toDate(),
+                    })
+                  : undefined;
+
+              return {
+                id: event.id,
+                label: title,
+                title,
+                dateText,
+                photoUri:
+                  memoryPhotos[index] ??
+                  event.photoURL ??
+                  getCategoryDefaultPhotoUri(event.category, event.id),
+              };
+            }),
           });
         } catch (cause) {
           console.error('Failed to load past events:', cause);
