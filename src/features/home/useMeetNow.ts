@@ -6,9 +6,9 @@ import { collections } from '@/data/firestorePaths';
 import { useAuth } from '@/features/auth/AuthContext';
 import { watchFriendships, type Friendship } from '@/features/friends/friendships';
 import {
-  activeMeetNowFriends,
   isMeetNowActive,
   meetNowExpiry,
+  orderedMeetNowFriends,
   setMeetNow,
   watchMeetNow,
   type MeetNowFriendRow,
@@ -243,5 +243,5 @@ export function useMeetNowFriends() {
     };
   }, [user?.uid]);
 
-  return { friends: activeMeetNowFriends(rows, now), loading, error };
+  return { friends: orderedMeetNowFriends(rows, now), loading, error };
 }

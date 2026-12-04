@@ -3,10 +3,10 @@ import { deleteDoc, doc, onSnapshot, setDoc, Timestamp } from 'firebase/firestor
 import { db } from '@/config/firebase';
 import { collections } from '@/data/firestorePaths';
 
-// A MeetNow status lasts two hours. Nothing on the server clears a forgotten
+// A MeetNow status lasts five hours. Nothing on the server clears a forgotten
 // toggle, so every reader treats a stored status past its expiry as off. That
 // keeps expiry a single client-side rule instead of a scheduled job.
-export const MEET_NOW_DURATION_MS = 2 * 60 * 60 * 1000;
+export const MEET_NOW_DURATION_MS = 5 * 60 * 60 * 1000;
 
 // One friend's availability as stored, before expiry is applied.
 export type MeetNowFriendRow = {
@@ -84,6 +84,26 @@ export function activeMeetNowFriends(
         (second.expiresAt as Date).getTime() - (first.expiresAt as Date).getTime();
       return gap !== 0 ? gap : first.name.localeCompare(second.name);
     });
+}
+
+// All accepted friends ordered with currently free friends first (most recent
+// first, green dot) followed by away friends alphabetically (moon icon).
+export function orderedMeetNowFriends(
+  rows: MeetNowFriendRow[],
+  now: Date = new Date(),
+): MeetNowFriendRow[] {
+  const active = activeMeetNowFriends(rows, now).map((row) => ({
+    ...row,
+    available: true,
+  }));
+  const away = rows
+    .filter((row) => !isMeetNowActive(row.expiresAt, now))
+    .sort((first, second) => first.name.localeCompare(second.name))
+    .map((row) => ({
+      ...row,
+      available: false,
+    }));
+  return [...active, ...away];
 }
 
 // Watches one account's stored status. Reports the expiry, never a boolean, so

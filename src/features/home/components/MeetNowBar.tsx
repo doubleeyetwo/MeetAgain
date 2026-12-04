@@ -162,7 +162,9 @@ export function MeetNowBar({
                   ? friend.available === false
                     ? 'You are not sharing that you are free'
                     : 'You are free now'
-                  : `${friend.name} is free now`
+                  : friend.available === false
+                    ? `${friend.name} is not free right now`
+                    : `${friend.name} is free now`
               }
             >
               <MeetNowAvatar friend={friend} />
