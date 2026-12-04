@@ -1,6 +1,6 @@
 
 import { Pressable, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import {
   BottomTabBarProps,
   createBottomTabNavigator,
@@ -20,7 +20,7 @@ import { EditEventDetailsScreen } from '@/features/events/screens/CreateEventScr
 import { EditEventLocationScreen } from '@/features/events/screens/PickLocationScreen';
 import { EditEventTimeScreen } from '@/features/events/screens/PickTimeScreen';
 
-import { colors } from '@/theme';
+import { colors, gradientDirection, gradients } from '@/theme';
 
 const Tabs = createBottomTabNavigator<MainTabParamList>();
 const Stack = createNativeStackNavigator<AppStackParamList>();
@@ -31,6 +31,7 @@ function BottomTabBar({
 }: BottomTabBarProps) {
   const activeTab = state.routes[state.index];
   const activeScreen = getFocusedRouteNameFromRoute(activeTab);
+  const isCreateSelected = activeTab.name === 'CreateEvent';
 
   // Hide the bottom bar inside conversations.
   if (
@@ -109,20 +110,56 @@ function BottomTabBar({
             onPress={() => {
               navigation.navigate('CreateEvent');
             }}
-            style={{
-              width: 55,
-              height: 55,
-              borderRadius: 28,
-              backgroundColor: colors.primaryAccent,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
+            accessibilityRole="tab"
+            accessibilityLabel="CreateEvent"
+            accessibilityState={{ selected: isCreateSelected }}
+            style={
+              isCreateSelected
+                ? {
+                    width: 55,
+                    height: 55,
+                    borderRadius: 28,
+                    backgroundColor: '#feffeb',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    shadowColor: '#ffffff',
+                    shadowOffset: { width: 0, height: 4 },
+                    shadowOpacity: 0.15,
+                    shadowRadius: 6,
+                    elevation: 4,
+                  }
+                : {
+                    width: 55,
+                    height: 55,
+                    borderRadius: 28,
+                    backgroundColor: colors.purpleAccentGradientEnd,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    shadowColor: '#613EEA',
+                    shadowOffset: { width: 0, height: 4 },
+                    shadowOpacity: 0.5,
+                    shadowRadius: 12,
+                    elevation: 8,
+                  }
+            }
           >
-            <Ionicons
-              name="add"
-              size={30}
-              color={colors.white}
-            />
+            {isCreateSelected ? (
+              <TabBarIcon tab="CreateEvent" selected />
+            ) : (
+              <LinearGradient
+                colors={gradients.purpleAccent}
+                {...gradientDirection.horizontal}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  borderRadius: 28,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <TabBarIcon tab="CreateEvent" selected={false} />
+              </LinearGradient>
+            )}
           </Pressable>
         </View>
       </View>
