@@ -38,6 +38,7 @@ type Props = {
   // Why the switch itself could not be read or saved, if it could not be.
   statusError?: string;
   onPressFriend?: (friend: MeetNowFriend) => void;
+  onCarouselTouchChange?: (active: boolean) => void;
 };
 
 const AVATAR_SIZE = 76;
@@ -94,6 +95,7 @@ export function MeetNowBar({
   error,
   statusError,
   onPressFriend,
+  onCarouselTouchChange,
 }: Props) {
   return (
     <View style={styles.bar}>
@@ -140,8 +142,14 @@ export function MeetNowBar({
       ) : (
         <ScrollView
           horizontal
+          alwaysBounceHorizontal
+          nestedScrollEnabled
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.carousel}
+          onTouchStart={() => onCarouselTouchChange?.(true)}
+          onTouchEnd={() => onCarouselTouchChange?.(false)}
+          onTouchCancel={() => onCarouselTouchChange?.(false)}
+          onMomentumScrollEnd={() => onCarouselTouchChange?.(false)}
         >
           {friends.map((friend) => (
             <Pressable
