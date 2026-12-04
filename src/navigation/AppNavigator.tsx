@@ -1,6 +1,7 @@
 
 import { Pressable, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   BottomTabBarProps,
   createBottomTabNavigator,
@@ -29,6 +30,7 @@ function BottomTabBar({
   state,
   navigation,
 }: BottomTabBarProps) {
+  const insets = useSafeAreaInsets();
   const activeTab = state.routes[state.index];
   const activeScreen = getFocusedRouteNameFromRoute(activeTab);
   const isCreateSelected = activeTab.name === 'CreateEvent';
@@ -64,7 +66,7 @@ function BottomTabBar({
         accessibilityState={{ selected: isFocused }}
         style={{
           flex: 1,
-          height: 82,
+          height: 60,
           alignItems: 'center',
           justifyContent: 'center',
         }}
@@ -77,35 +79,39 @@ function BottomTabBar({
   return (
     <View
       style={{
-        height: 78,
         backgroundColor: colors.footer,
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingTop: 2,
+        paddingBottom: Math.max(insets.bottom, 8),
       }}
     >
-      {renderTab('Home')}
-
-      {renderTab('Messages')}
-
       <View
         style={{
-          flex: 1,
-          height: 82,
+          height: 60,
+          flexDirection: 'row',
           alignItems: 'center',
         }}
       >
+        {renderTab('Home')}
+
+        {renderTab('Messages')}
+
         <View
           style={{
-            width: 72,
-            height: 72,
-            borderRadius: 36,
-            backgroundColor: colors.footer,
+            flex: 1,
+            height: 60,
             alignItems: 'center',
-            justifyContent: 'center',
-            transform: [{ translateY: -22 }],
           }}
         >
+          <View
+            style={{
+              width: 72,
+              height: 72,
+              borderRadius: 36,
+              backgroundColor: colors.footer,
+              alignItems: 'center',
+              justifyContent: 'center',
+              transform: [{ translateY: -16 }],
+            }}
+          >
           <Pressable
             onPress={() => {
               navigation.navigate('CreateEvent');
@@ -164,9 +170,10 @@ function BottomTabBar({
         </View>
       </View>
 
-      {renderTab('Calendar')}
+        {renderTab('Calendar')}
 
-      {renderTab('Profile')}
+        {renderTab('Profile')}
+      </View>
     </View>
   );
 }
