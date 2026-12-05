@@ -39,3 +39,94 @@ export function parseBusyIntervals(value: unknown): BusyInterval[] {
   if (busy.length > MAX_BUSY_INTERVALS) throw new Error('This calendar has too many busy times to import at once.');
   return busy;
 }
+
+function isCalendarDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+
+  const date = new Date(`${value}T00:00:00Z`);
+  // Reject dates JavaScript silently rolls into the next month.
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+export function parseGoogleAllDayEvent(value: unknown) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const { id, summary, start, end } = value as Record<string, unknown>;
+  if (typeof id !== 'string' || id.trim() === '') {
+    return null;
+  }
+
+  if (
+    typeof start !== 'object' || start === null || Array.isArray(start) ||
+    typeof end !== 'object' || end === null || Array.isArray(end)
+  ) {
+    return null;
+  }
+
+  const startDate = (start as Record<string, unknown>).date;
+  const endDate = (end as Record<string, unknown>).date;
+
+  if (!isCalendarDate(startDate) || !isCalendarDate(endDate) || endDate <= startDate) {
+    return null;
+  }
+
+  const title = typeof summary === 'string' ? summary.trim() : '';
+
+  return {
+    id,
+    title: title || 'Untitled event',
+    startDate,
+    endDateExclusive: endDate,
+  };
+}
+
+export function parseGoogleTimedEvent(value: unknown) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const { id, summary, start, end } = value as Record<string, unknown>;
+  if (typeof id !== 'string' || id.trim() === '') {
+    return null;
+  }
+
+  if (
+    typeof start !== 'object' || start === null || Array.isArray(start) ||
+    typeof end !== 'object' || end === null || Array.isArray(end)
+  ) {
+    return null;
+  }
+
+  const startDateTime = (start as Record<string, unknown>).dateTime;
+  const endDateTime = (end as Record<string, unknown>).dateTime;
+
+  if (typeof startDateTime !== 'string' || typeof endDateTime !== 'string') {
+    return null;
+  }
+
+  const startMs = Date.parse(startDateTime);
+  const endMs = Date.parse(endDateTime);
+
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    return null;
+  }
+
+  const title = typeof summary === 'string' ? summary.trim() : '';
+
+  return {
+    id,
+    title: title || 'Untitled event',
+    startDateTime,
+    endDateTimeExclusive: endDateTime,
+  };
+}
+
+export function parseGoogleEvents(items: unknown[]) {
+  return items.flatMap((item) => {
+    const event = parseGoogleAllDayEvent(item) ?? parseGoogleTimedEvent(item);
+
+    return event === null ? [] : [event];
+  });
+}

@@ -1,6 +1,6 @@
 import { deleteDoc, doc, getDoc, getDocFromServer, serverTimestamp, setDoc, Timestamp, writeBatch } from 'firebase/firestore';
 import { db } from '@/config/firebase';
-import { buildImportChunks, buildImportRange, BusyInterval, parseBusyIntervals } from '@/features/calendar/googleCalendarHelpers';
+import { buildImportChunks, buildImportRange, BusyInterval, parseBusyIntervals, parseGoogleEvents } from '@/features/calendar/googleCalendarHelpers';
 import { clearGoogleCalendarToken } from '@/features/calendar/googleCalendarTokenCache';
 
 export { buildImportChunks, buildImportRange, parseBusyIntervals } from '@/features/calendar/googleCalendarHelpers';
@@ -14,6 +14,79 @@ export type CalendarSnapshot = {
 };
 
 const FREEBUSY_URL = 'https://www.googleapis.com/calendar/v3/freeBusy';
+
+function buildGoogleEventsUrl(start: Date, end: Date, pageToken?: string): URL {
+  const url = new URL(
+    'https://www.googleapis.com/calendar/v3/calendars/primary/events',
+  );
+
+  url.searchParams.set('timeMin', start.toISOString());
+  url.searchParams.set('timeMax', end.toISOString());
+  url.searchParams.set('singleEvents', 'true');
+  if (pageToken) {
+    url.searchParams.set('pageToken', pageToken);
+  }
+
+  return url;
+}
+
+async function fetchGoogleEventsPage(
+  accessToken: string,
+  start: Date,
+  end: Date,
+  pageToken?: string,
+): Promise<unknown> {
+  const url = buildGoogleEventsUrl(start, end, pageToken);
+
+  const response = await fetch(url.toString(), {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+
+  if (!response.ok) {
+    throw new Error(`Google Calendar events request failed (${response.status})`);
+  }
+
+  return response.json();
+}
+
+function parseGoogleEventsPage(value: unknown) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Google Calendar returned an invalid events page.');
+  }
+
+  const { items, nextPageToken } = value as Record<string, unknown>;
+
+  if (items !== undefined && !Array.isArray(items)) {
+    throw new Error('Items are not an array.');
+  }
+
+  if (nextPageToken !== undefined && typeof nextPageToken !== 'string') {
+    throw new Error('nextPageToken is not a string.');
+  }
+
+  return {
+    items: items ?? [],
+    nextPageToken,
+  };
+}
+
+async function fetchAllGoogleEvents(
+  accessToken: string,
+  start: Date,
+  end: Date,
+): Promise<unknown[]> {
+  const events: unknown[] = [];
+  let pageToken: string | undefined;
+
+  do {
+    const body = await fetchGoogleEventsPage(accessToken, start, end, pageToken);
+    const page = parseGoogleEventsPage(body);
+    events.push(...page.items);
+    pageToken = page.nextPageToken
+  } while (pageToken);
+
+  return events;
+}
 
 export async function importGoogleCalendar(uid: string, accessToken: string, now = new Date()): Promise<void> {
   if (!uid || !accessToken) throw new Error('Sign in to Google Calendar and try again.');
@@ -47,6 +120,11 @@ export async function importGoogleCalendar(uid: string, accessToken: string, now
     busy.push(...parseBusyIntervals(result.calendars?.primary?.busy));
     if (busy.length > 1000) throw new Error('This calendar has too many busy times to import at once.');
   }
+
+  const rawEvents = await fetchAllGoogleEvents(accessToken, start, end);
+  const events = parseGoogleEvents(rawEvents);
+
+
   await setDoc(doc(db, 'calendarImports', uid), {
     rangeStart: Timestamp.fromDate(start),
     rangeEnd: Timestamp.fromDate(end),

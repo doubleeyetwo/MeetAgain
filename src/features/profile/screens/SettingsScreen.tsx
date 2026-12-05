@@ -90,7 +90,7 @@ export function SettingsScreen() {
   });
   const [googleRequest, , promptGoogle] = Google.useAuthRequest({
     clientId: googleClientId?.trim() || 'unconfigured-google-client-id',
-    scopes: ['https://www.googleapis.com/auth/calendar.freebusy'],
+    scopes: ['https://www.googleapis.com/auth/calendar.freebusy', 'https://www.googleapis.com/auth/calendar.events.readonly'],
     selectAccount: true,
     shouldAutoExchangeCode: false,
   });
