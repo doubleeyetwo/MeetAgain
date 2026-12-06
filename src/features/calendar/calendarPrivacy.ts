@@ -29,40 +29,26 @@ export function mergeBusyIntervals(busy: readonly BusyInterval[], rangeStart: nu
   return merged;
 }
 
-export type VisibleEvent = {
-  title: string;
-  start: number;
-  end: number;
-  location?: string;
-  attendees?: string[];
-};
+// One bar on the month calendar for a friend's calendar. title is null when that friend's
+// calendar is private: the bar is shown as an unlabeled "Busy" block.
+export type CalendarBlock = TimeBlock & { title: string | null };
 
-// An empty events list renders as a plain "Busy" block.
-export type MemberBusyBlock = TimeBlock & { events: VisibleEvent[] };
-
-// Builds the blocks shown for another member's calendar. Event details are attached only when
-// `details` is non-null, which happens only when that member turned "Make Calendar Private" off.
-// Otherwise every block carries no title, location, or attendees.
-export function buildMemberBusyBlocks(
+// Builds the blocks a friend's calendar shows within [rangeStart, rangeEnd). Event titles are used
+// only when `details` is non-null, which happens only when that friend turned "Make Calendar
+// Private" off. Otherwise each busy time becomes a block with no title, location, or attendees.
+export function buildCalendarBlocks(
   busy: readonly BusyInterval[],
   details: readonly CalendarEventDetail[] | null,
   rangeStart: number,
   rangeEnd: number,
-): MemberBusyBlock[] {
-  const blocks = mergeBusyIntervals(busy, rangeStart, rangeEnd);
-  if (!details) return blocks.map((block) => ({ ...block, events: [] }));
-  const events = details
-    .map((event) => ({ ...event, startMs: Date.parse(event.start), endMs: Date.parse(event.end) }))
-    .sort((a, b) => a.startMs - b.startMs);
-  return blocks.map((block) => ({
-    ...block,
-    events: events
-      .filter((event) => event.startMs < block.end && event.endMs > block.start)
-      .map(({ title, startMs, endMs, location, attendees }) => {
-        const visible: VisibleEvent = { title, start: startMs, end: endMs };
-        if (location) visible.location = location;
-        if (attendees?.length) visible.attendees = [...attendees];
-        return visible;
-      }),
-  }));
+): CalendarBlock[] {
+  if (!details) return mergeBusyIntervals(busy, rangeStart, rangeEnd).map((block) => ({ ...block, title: null }));
+  return details
+    .map((event) => ({
+      start: Math.max(rangeStart, Date.parse(event.start)),
+      end: Math.min(rangeEnd, Date.parse(event.end)),
+      title: event.title,
+    }))
+    .filter((block) => block.start < block.end)
+    .sort((a, b) => a.start - b.start);
 }

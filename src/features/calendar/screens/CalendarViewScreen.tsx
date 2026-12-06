@@ -2,17 +2,19 @@ import { useCallback, useMemo, useState } from 'react';
 import { collection, onSnapshot, query, Timestamp, where } from 'firebase/firestore';
 import { db } from '@/config/firebase';
 import { PanResponder, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect, useNavigation } from '@react-navigation/native';
-import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { colors, gradientDirection, gradients, spacing, text } from '@/theme';
 import { useAuth } from '@/features/auth/AuthContext';
 import { getImportedGoogleEvents } from '@/features/calendar/googleCalendar';
+import type { CalendarBlock } from '@/features/calendar/calendarPrivacy';
+import { CalendarOwnerMark, SharedCalendarBar, type SharedCalendarOwner } from '@/features/calendar/components/SharedCalendarBar';
+import { loadSharedCalendar, type SharedCalendar } from '@/features/calendar/groupCalendar';
+import { friendDisplayName } from '@/features/messages/FriendDisplay';
+import { useAcceptedMessageFriends } from '@/features/messages/useAcceptedMessageFriends';
 import { LogoMark } from '@/components/Logo';
 import type { MeetEvent } from '@/types/models';
-import type { CalendarStackParamList } from '@/navigation/types';
 
 const eventLaneHeight = 18;
 const eventLaneGap = 5;
@@ -40,8 +42,11 @@ type GridEvent = {
   start: Date;
   end: Date;
   color: string;
-  source: 'google' | 'meetagain';
+  source: 'google' | 'meetagain' | 'friend';
+  // Whose calendar a 'friend' bar comes from.
+  owner?: SharedCalendarOwner;
 };
+type SharedOwner = SharedCalendarOwner & { blocks: CalendarBlock[] };
 type ImportedEvent = Awaited<ReturnType<typeof getImportedGoogleEvents>>[number];
 
 function getWeekEventLanes(week: Date[], events: GridEvent[]) {
@@ -152,6 +157,20 @@ function toGridEvent(event: ImportedEvent): GridEvent {
   return { id: event.id, title: event.title, ...dates, color: getEventColor(event.id), source: 'google' };
 }
 
+// A private friend's block has no title, so it reads "Busy": the time shows, the event name does not.
+function toFriendGridEvent(owner: SharedOwner, block: CalendarBlock, index: number): GridEvent {
+  const dates = getTimedGridDates(new Date(block.start).toISOString(), new Date(block.end).toISOString());
+  const { blocks: _blocks, ...ownerDetails } = owner;
+  return {
+    id: `friend:${owner.uid}:${index}`,
+    title: block.title ?? 'Busy',
+    ...dates,
+    color: owner.color,
+    source: 'friend',
+    owner: ownerDetails,
+  };
+}
+
 function toMeetAgainGridEvent(event: MeetEvent): GridEvent {
   const id = `meetagain:${event.id}`;
 
@@ -162,9 +181,13 @@ function toMeetAgainGridEvent(event: MeetEvent): GridEvent {
 }
 
 export function CalendarViewScreen() {
-  const navigation = useNavigation<NativeStackNavigationProp<CalendarStackParamList, 'CalendarHome'>>();
   const { user } = useAuth();
   const uid = user?.uid;
+  const { friends, loading: friendsLoading } = useAcceptedMessageFriends();
+  // Reload shared calendars only when the friend list itself changes, not when profiles load.
+  const friendKey = friends.map((friend) => friend.uid).sort().join(',');
+  const [shared, setShared] = useState<{ uid: string; friendKey: string; calendars: SharedCalendar[] } | null>(null);
+  const [selectedFriends, setSelectedFriends] = useState<ReadonlySet<string>>(() => new Set());
   const [imported, setImported] = useState<{ uid: string; events: GridEvent[]; failed: boolean } | null>(null);
   const [meetAgain, setMeetAgain] = useState<{
     uid: string;
@@ -224,6 +247,45 @@ export function CalendarViewScreen() {
     return unsubscribe;
   }, [uid]));
 
+  useFocusEffect(useCallback(() => {
+    if (!uid || friendsLoading) return;
+    let active = true;
+    const friendIds = friendKey ? friendKey.split(',') : [];
+    // Friends who do not share their calendar come back null and are left out of the row.
+    void Promise.all(friendIds.map((friendUid) => loadSharedCalendar(friendUid).catch(() => null))).then((results) => {
+      if (active) setShared({ uid, friendKey, calendars: results.filter((calendar): calendar is SharedCalendar => calendar !== null) });
+    });
+    return () => { active = false; };
+  }, [uid, friendKey, friendsLoading]));
+
+  const currentShared = shared && shared.uid === uid && shared.friendKey === friendKey ? shared : null;
+  const sharedOwners = useMemo<SharedOwner[]>(() => {
+    const friendsByUid = new Map(friends.map((friend) => [friend.uid, friend]));
+    return (currentShared?.calendars ?? []).flatMap((calendar) => {
+      const friend = friendsByUid.get(calendar.uid);
+      if (!friend) return [];
+      return [{
+        uid: calendar.uid,
+        name: friendDisplayName(friend),
+        photoURI: friend.profile?.photoDataUrl || friend.profile?.photoURL || null,
+        color: getEventColor(calendar.uid),
+        showsDetails: calendar.showsDetails,
+        blocks: calendar.blocks,
+      }];
+    }).sort((a, b) => a.name.localeCompare(b.name));
+  }, [currentShared, friends]);
+  const friendEvents = useMemo(() => sharedOwners
+    .filter((owner) => selectedFriends.has(owner.uid))
+    .flatMap((owner) => owner.blocks.map((block, index) => toFriendGridEvent(owner, block, index))), [sharedOwners, selectedFriends]);
+  const toggleFriend = useCallback((friendUid: string) => {
+    setSelectedFriends((current) => {
+      const next = new Set(current);
+      if (next.has(friendUid)) next.delete(friendUid);
+      else next.add(friendUid);
+      return next;
+    });
+  }, []);
+
   const currentImport = imported?.uid === uid ? imported : null;
   const currentMeetAgain = meetAgain?.uid === uid ? meetAgain : null;
   const googleEvents = currentImport?.events ?? [];
@@ -232,6 +294,8 @@ export function CalendarViewScreen() {
   const events: GridEvent[] = [
     ...googleEvents,
     ...meetAgainEvents,
+    // Last, so your own events keep the top lanes when a week is crowded.
+    ...friendEvents,
   ];
   const { top } = useSafeAreaInsets();
   const { fontScale, width } = useWindowDimensions();
@@ -278,152 +342,154 @@ export function CalendarViewScreen() {
     : metrics.laneGap;
   const visibleEventLanes = Array.from({ length: visibleLaneCount }, (_, lane) => lane);
   return (
-    <View style={[styles.container, compact && styles.compactContainer, { paddingTop: top + spacing.lg }]} {...swipeResponder.panHandlers}>
-      <View style={[styles.monthRow, compact && styles.compactMonthRow]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Previous month"
-          style={compact ? styles.monthArrow : undefined}
-          hitSlop={6}
-          onPress={() => shiftMonth(-1)}
-        >
-          <Text style={{ color: colors.white }}>‹</Text>
-        </Pressable>
+    <View style={[styles.container, compact && styles.compactContainer, { paddingTop: top + spacing.lg }]}>
+      <SharedCalendarBar
+        owners={sharedOwners}
+        selected={selectedFriends}
+        onToggle={toggleFriend}
+        loading={friendsLoading || !currentShared}
+        compact={compact}
+      />
+      <View style={styles.swipeArea} {...swipeResponder.panHandlers}>
+        <View style={[styles.monthRow, compact && styles.compactMonthRow]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Previous month"
+            style={compact ? styles.monthArrow : undefined}
+            hitSlop={6}
+            onPress={() => shiftMonth(-1)}
+          >
+            <Text style={{ color: colors.white }}>‹</Text>
+          </Pressable>
 
-        <Text style={[styles.title, compact && styles.compactTitle]}>
-          {visibleMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
-        </Text>
+          <Text style={[styles.title, compact && styles.compactTitle]}>
+            {visibleMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
+          </Text>
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Next month"
-          style={compact ? styles.monthArrow : undefined}
-          hitSlop={6}
-          onPress={() => shiftMonth(1)}
-        >
-          <Text style={{ color: colors.white }}>›</Text>
-        </Pressable>
-      </View>
-      <View style={styles.actionRow}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Group availability: compare busy and free times with a friend or group"
-          hitSlop={6}
-          onPress={() => navigation.navigate('GroupAvailability')}
-          style={({ pressed }) => [styles.actionButton, pressed && { opacity: 0.8 }]}
-        >
-          <Ionicons name="people-outline" size={14} color={colors.white} />
-          <Text style={styles.actionText}>Group availability</Text>
-        </Pressable>
-      </View>
-      <View style={styles.weekdayRow}>
-        {['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((label) => (
-          <View key={label} style={{ flex: 1 }}>
-            <Text style={[styles.weekdayLabel, compact && styles.compactWeekdayLabel]}>{label}</Text>
-          </View>
-        ))}
-      </View>
-      {currentImport?.failed && (
-        <Text accessibilityRole="alert" style={styles.overflowText}>Couldn’t load Google Calendar events.</Text>
-      )}
-      <View style={styles.calendarGrid} onLayout={({ nativeEvent }) => setGridHeight(nativeEvent.layout.height)}>
-        {weeks.map((week) => {
-          const segments = getWeekEventLanes(week, events);
-          const hiddenCounts = countHiddenEvents(week, segments, visibleLaneCount);
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Next month"
+            style={compact ? styles.monthArrow : undefined}
+            hitSlop={6}
+            onPress={() => shiftMonth(1)}
+          >
+            <Text style={{ color: colors.white }}>›</Text>
+          </Pressable>
+        </View>
+        <View style={styles.weekdayRow}>
+          {['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((label) => (
+            <View key={label} style={{ flex: 1 }}>
+              <Text style={[styles.weekdayLabel, compact && styles.compactWeekdayLabel]}>{label}</Text>
+            </View>
+          ))}
+        </View>
+        {currentImport?.failed && (
+          <Text accessibilityRole="alert" style={styles.overflowText}>Couldn’t load Google Calendar events.</Text>
+        )}
+        <View style={styles.calendarGrid} onLayout={({ nativeEvent }) => setGridHeight(nativeEvent.layout.height)}>
+          {weeks.map((week) => {
+            const segments = getWeekEventLanes(week, events);
+            const hiddenCounts = countHiddenEvents(week, segments, visibleLaneCount);
 
-          return (
-            <View key={formatDateInput(week[0])} style={[styles.calendarWeek, { paddingBottom: metrics.verticalInset }]}>
-              <View style={{ flexDirection: 'row' }}>
-                {week.map((date) => {
-                  const dateKey = formatDateInput(date);
-                  const isToday = dateKey === today;
-                  const isInVisibleMonth = date.getMonth() === visibleMonth.getMonth();
+            return (
+              <View key={formatDateInput(week[0])} style={[styles.calendarWeek, { paddingBottom: metrics.verticalInset }]}>
+                <View style={{ flexDirection: 'row' }}>
+                  {week.map((date) => {
+                    const dateKey = formatDateInput(date);
+                    const isToday = dateKey === today;
+                    const isInVisibleMonth = date.getMonth() === visibleMonth.getMonth();
 
-                  return (
-                    <View
-                      key={dateKey}
-                      style={[styles.dayCell, {
-                        marginHorizontal: metrics.inset,
-                        opacity: isInVisibleMonth ? 1 : 0.4,
-                        backgroundColor: isToday || (compact && !isInVisibleMonth) ? 'transparent' : colors.cardLighter,
-                      }]}
-                    >
-                      {isToday && (
-                        <LinearGradient
-                          colors={gradients.purpleAccent}
-                          {...gradientDirection.horizontal}
-                          pointerEvents="none"
-                          style={styles.todayHighlight}
-                        />
-                      )}
-                      <Text style={[styles.dayNumber, compact && styles.compactDayNumber]}>{date.getDate()}</Text>
-                    </View>
-                  );
-                })}
-              </View>
-              <View style={{ marginTop: metrics.verticalInset, gap: laneGap }}>
-                {visibleEventLanes.map((lane) => (
-                  <View key={lane} style={{ height: metrics.laneHeight * fontScale }}>
-                    {segments.filter((segment) => segment.lane === lane).map((segment) => (
+                    return (
                       <View
-                        key={segment.id}
-                        style={[styles.eventBarSlot, {
-                          paddingHorizontal: metrics.inset,
-                          left: `${segment.startColumn * 100 / 7}%`,
-                          width: `${segment.span * 100 / 7}%`,
+                        key={dateKey}
+                        style={[styles.dayCell, {
+                          marginHorizontal: metrics.inset,
+                          opacity: isInVisibleMonth ? 1 : 0.4,
+                          backgroundColor: isToday || (compact && !isInVisibleMonth) ? 'transparent' : colors.cardLighter,
                         }]}
                       >
-                        <View style={[styles.eventBar, { backgroundColor: segment.color }]}>
+                        {isToday && (
                           <LinearGradient
-                            colors={[getDeepEventColor(segment.color), segment.color]}
-                            locations={[0.15, 1]}
-                            start={{ x: 0, y: 0.5 }}
-                            end={{ x: 1, y: 0.5 }}
-                            pointerEvents="none"
-                            style={styles.eventFade}
-                          />
-                          <LinearGradient
-                            colors={getEventLeadColors(segment.color)}
-                            locations={[0.66, 1]}
+                            colors={gradients.purpleAccent}
                             {...gradientDirection.horizontal}
                             pointerEvents="none"
-                            style={styles.eventLeadFade}
+                            style={styles.todayHighlight}
                           />
-                          {segment.source === 'meetagain' && (
-                            <View style={styles.eventLogo}>
-                            <LogoMark size={compact ? 8 : 10} />
-                            </View>
-                          )}
-                          <Text
-                            accessibilityLabel={`${segment.title}, ${segment.source === 'meetagain' ? 'MeetAgain' : 'Google Calendar'}`}
-                            numberOfLines={1}
-                            style={[styles.eventTitle, compact && styles.compactEventTitle]}
-                          >
-                            {segment.title}
-                          </Text>
-                        </View>
+                        )}
+                        <Text style={[styles.dayNumber, compact && styles.compactDayNumber]}>{date.getDate()}</Text>
                       </View>
-                    ))}
-                  </View>
-                ))}
+                    );
+                  })}
+                </View>
+                <View style={{ marginTop: metrics.verticalInset, gap: laneGap }}>
+                  {visibleEventLanes.map((lane) => (
+                    <View key={lane} style={{ height: metrics.laneHeight * fontScale }}>
+                      {segments.filter((segment) => segment.lane === lane).map((segment) => (
+                        <View
+                          key={segment.id}
+                          style={[styles.eventBarSlot, {
+                            paddingHorizontal: metrics.inset,
+                            left: `${segment.startColumn * 100 / 7}%`,
+                            width: `${segment.span * 100 / 7}%`,
+                          }]}
+                        >
+                          <View style={[styles.eventBar, { backgroundColor: segment.color }]}>
+                            <LinearGradient
+                              colors={[getDeepEventColor(segment.color), segment.color]}
+                              locations={[0.15, 1]}
+                              start={{ x: 0, y: 0.5 }}
+                              end={{ x: 1, y: 0.5 }}
+                              pointerEvents="none"
+                              style={styles.eventFade}
+                            />
+                            <LinearGradient
+                              colors={getEventLeadColors(segment.color)}
+                              locations={[0.66, 1]}
+                              {...gradientDirection.horizontal}
+                              pointerEvents="none"
+                              style={styles.eventLeadFade}
+                            />
+                            {segment.source === 'friend' && segment.owner && (
+                              <View style={styles.eventLogo}>
+                                <CalendarOwnerMark owner={segment.owner} size={compact ? 9 : 11} />
+                              </View>
+                            )}
+                            {segment.source === 'meetagain' && (
+                              <View style={styles.eventLogo}>
+                              <LogoMark size={compact ? 8 : 10} />
+                              </View>
+                            )}
+                            <Text
+                              accessibilityLabel={`${segment.title}, ${segment.source === 'meetagain' ? 'MeetAgain' : segment.source === 'friend' ? `${segment.owner?.name ?? 'Friend'}'s calendar` : 'Google Calendar'}`}
+                              numberOfLines={1}
+                              style={[styles.eventTitle, compact && styles.compactEventTitle]}
+                            >
+                              {segment.title}
+                            </Text>
+                          </View>
+                        </View>
+                      ))}
+                    </View>
+                  ))}
+                </View>
+                <View style={[styles.overflowRow, {
+                  height: metrics.overflowHeight * fontScale,
+                  marginTop: compact && visibleLaneCount > 0 ? laneGap : 0,
+                }]}>
+                  {hiddenCounts.map((count, column) => (
+                    <View key={formatDateInput(week[column])} style={styles.overflowCell}>
+                      {count > 0 && (
+                        <Text numberOfLines={1} style={[styles.overflowText, compact && styles.compactOverflowText]}>
+                          +{count} more
+                        </Text>
+                      )}
+                    </View>
+                  ))}
+                </View>
               </View>
-              <View style={[styles.overflowRow, {
-                height: metrics.overflowHeight * fontScale,
-                marginTop: compact && visibleLaneCount > 0 ? laneGap : 0,
-              }]}>
-                {hiddenCounts.map((count, column) => (
-                  <View key={formatDateInput(week[column])} style={styles.overflowCell}>
-                    {count > 0 && (
-                      <Text numberOfLines={1} style={[styles.overflowText, compact && styles.compactOverflowText]}>
-                        +{count} more
-                      </Text>
-                    )}
-                  </View>
-                ))}
-              </View>
-            </View>
-          );
-        })}
+            );
+          })}
+        </View>
       </View>
     </View>
   );
@@ -457,7 +523,5 @@ const styles = StyleSheet.create({
   compactContainer: { paddingHorizontal: 14, paddingBottom: spacing.md },
   title: { ...text.title, color: colors.white, marginBottom: spacing.xs },
   compactTitle: { ...text.header, marginBottom: 0 },
-  actionRow: { flexDirection: 'row', justifyContent: 'flex-end', marginBottom: spacing.sm },
-  actionButton: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: colors.cardDarker, borderRadius: 14, paddingHorizontal: spacing.sm, paddingVertical: 4 },
-  actionText: { color: colors.white, fontSize: 12 },
+  swipeArea: { flex: 1, minHeight: 0 },
 });
