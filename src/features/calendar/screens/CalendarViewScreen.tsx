@@ -5,7 +5,7 @@ import { PanResponder, Pressable, StyleSheet, Text, useWindowDimensions, View } 
 import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import { colors, gradientDirection, gradients, spacing, text } from '@/theme';
+import { colors, fontFamily, gradientDirection, gradients, spacing, text } from '@/theme';
 import { useAuth } from '@/features/auth/AuthContext';
 import { getImportedGoogleEvents } from '@/features/calendar/googleCalendar';
 import type { CalendarBlock } from '@/features/calendar/calendarPrivacy';
@@ -16,14 +16,18 @@ import { useAcceptedMessageFriends } from '@/features/messages/useAcceptedMessag
 import { LogoMark } from '@/components/Logo';
 import type { MeetEvent } from '@/types/models';
 
-const eventLaneHeight = 18;
+const eventLaneHeight = 16;
 const eventLaneGap = 5;
-const dayLineHeight = 18;
+const dayLineHeight = 20;
 const dayCellInset = 3;
 const dayCellRadius = 6;
 const overflowLineHeight = 14;
-const compactLaneHeight = 13;
-const compactCalendar = { maxEventLanes: 2, laneHeight: compactLaneHeight, overflowHeight: compactLaneHeight, laneGap: 4, dayHeight: 12, inset: 6, verticalInset: 1 };
+const compactLaneHeight = 12;
+const compactOverflowLineHeight = 13;
+const dateToEventGap = 6;
+const weekGap = spacing.xs;
+const outsideMonthOpacity = 0.4;
+const compactCalendar = { maxEventLanes: 2, laneHeight: compactLaneHeight, overflowHeight: compactOverflowLineHeight, laneGap: 4, dayHeight: 14, inset: 6, verticalInset: 1 };
 const regularCalendar = { maxEventLanes: 4, laneHeight: eventLaneHeight, overflowHeight: overflowLineHeight, laneGap: eventLaneGap, dayHeight: dayLineHeight, inset: dayCellInset, verticalInset: spacing.xs };
 
 const eventColors = [
@@ -71,7 +75,7 @@ function getWeekEventLanes(week: Date[], events: GridEvent[]) {
 
 function getAvailableEventHeight(weekHeight: number, fontScale: number, metrics: typeof compactCalendar) {
   // Leave room in every week for the date and overflow label before allocating event lanes.
-  return Math.floor(weekHeight) - (metrics.dayHeight + metrics.overflowHeight) * fontScale - 2 * metrics.verticalInset;
+  return Math.floor(weekHeight) - (metrics.dayHeight + metrics.overflowHeight) * fontScale - dateToEventGap - metrics.verticalInset;
 }
 
 function getVisibleLaneCount(weekHeight: number, fontScale: number, metrics: typeof compactCalendar) {
@@ -325,6 +329,8 @@ export function CalendarViewScreen() {
       }
     },
   }), [shiftMonth]);
+  const nextMonth = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() + 1, 1);
+  const isDateInVisibleMonth = (date: Date) => date >= visibleMonth && date < nextMonth;
   const leadingDays = (visibleMonth.getDay() + 6) % 7; // Calendar day offset
   const firstVisibleDay = offsetDate(visibleMonth, -leadingDays);
   // Keep the grid height consistent across months.
@@ -334,15 +340,15 @@ export function CalendarViewScreen() {
       return offsetDate(firstVisibleDay, dayOffset);
     });
   });
-  const weekHeight = gridHeight / weeks.length;
+  const weekHeight = (gridHeight - weekGap * (weeks.length - 1)) / weeks.length;
   const visibleLaneCount = getVisibleLaneCount(weekHeight, fontScale, metrics);
-  const eventHeight = getAvailableEventHeight(weekHeight, fontScale, metrics);
-  const laneGap = compact && visibleLaneCount > 0
-    ? Math.max(0, (eventHeight - visibleLaneCount * metrics.laneHeight * fontScale) / visibleLaneCount)
-    : metrics.laneGap;
   const visibleEventLanes = Array.from({ length: visibleLaneCount }, (_, lane) => lane);
   return (
-    <View style={[styles.container, compact && styles.compactContainer, { paddingTop: top + spacing.lg }]}>
+    <LinearGradient
+      colors={gradients.background}
+      {...gradientDirection.vertical}
+      style={[styles.container, compact && styles.compactContainer, { paddingTop: top }]}
+    >
       <SharedCalendarBar
         owners={sharedOwners}
         selected={selectedFriends}
@@ -397,14 +403,14 @@ export function CalendarViewScreen() {
                   {week.map((date) => {
                     const dateKey = formatDateInput(date);
                     const isToday = dateKey === today;
-                    const isInVisibleMonth = date.getMonth() === visibleMonth.getMonth();
+                    const isInVisibleMonth = isDateInVisibleMonth(date);
 
                     return (
                       <View
                         key={dateKey}
                         style={[styles.dayCell, {
                           marginHorizontal: metrics.inset,
-                          opacity: isInVisibleMonth ? 1 : 0.4,
+                          opacity: isInVisibleMonth ? 1 : outsideMonthOpacity,
                           backgroundColor: isToday || (compact && !isInVisibleMonth) ? 'transparent' : colors.cardLighter,
                         }]}
                       >
@@ -421,7 +427,7 @@ export function CalendarViewScreen() {
                     );
                   })}
                 </View>
-                <View style={{ marginTop: metrics.verticalInset, gap: laneGap }}>
+                <View style={{ marginTop: dateToEventGap, gap: metrics.laneGap }}>
                   {visibleEventLanes.map((lane) => (
                     <View key={lane} style={{ height: metrics.laneHeight * fontScale }}>
                       {segments.filter((segment) => segment.lane === lane).map((segment) => (
@@ -433,7 +439,11 @@ export function CalendarViewScreen() {
                             width: `${segment.span * 100 / 7}%`,
                           }]}
                         >
-                          <View style={[styles.eventBar, { backgroundColor: segment.color }]}>
+                          <View style={[styles.eventBar, compact && styles.compactEventBar, {
+                            backgroundColor: segment.color,
+                            height: metrics.laneHeight * fontScale,
+                            opacity: segment.end < visibleMonth || segment.start >= nextMonth ? outsideMonthOpacity : 1,
+                          }]}>
                             <LinearGradient
                               colors={[getDeepEventColor(segment.color), segment.color]}
                               locations={[0.15, 1]}
@@ -450,14 +460,10 @@ export function CalendarViewScreen() {
                               style={styles.eventLeadFade}
                             />
                             {segment.source === 'friend' && segment.owner && (
-                              <View style={styles.eventLogo}>
-                                <CalendarOwnerMark owner={segment.owner} size={compact ? 9 : 11} />
-                              </View>
+                              <CalendarOwnerMark owner={segment.owner} size={compact ? 7 : 9} />
                             )}
                             {segment.source === 'meetagain' && (
-                              <View style={styles.eventLogo}>
-                              <LogoMark size={compact ? 8 : 10} />
-                              </View>
+                              <LogoMark size={compact ? 6 : 8} />
                             )}
                             <Text
                               accessibilityLabel={`${segment.title}, ${segment.source === 'meetagain' ? 'MeetAgain' : segment.source === 'friend' ? `${segment.owner?.name ?? 'Friend'}'s calendar` : 'Google Calendar'}`}
@@ -472,12 +478,12 @@ export function CalendarViewScreen() {
                     </View>
                   ))}
                 </View>
-                <View style={[styles.overflowRow, {
-                  height: metrics.overflowHeight * fontScale,
-                  marginTop: compact && visibleLaneCount > 0 ? laneGap : 0,
-                }]}>
+                <View style={[styles.overflowRow, { height: metrics.overflowHeight * fontScale }]}>
                   {hiddenCounts.map((count, column) => (
-                    <View key={formatDateInput(week[column])} style={styles.overflowCell}>
+                    <View
+                      key={formatDateInput(week[column])}
+                      style={[styles.overflowCell, !isDateInVisibleMonth(week[column]) && styles.outsideMonth]}
+                    >
                       {count > 0 && (
                         <Text numberOfLines={1} style={[styles.overflowText, compact && styles.compactOverflowText]}>
                           +{count} more
@@ -491,7 +497,7 @@ export function CalendarViewScreen() {
           })}
         </View>
       </View>
-    </View>
+    </LinearGradient>
   );
 }
 
@@ -500,27 +506,28 @@ const styles = StyleSheet.create({
   compactMonthRow: { marginBottom: spacing.md },
   monthArrow: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.cardDarker },
   weekdayRow: { flexDirection: 'row', width: '100%', marginBottom: spacing.sm },
-  weekdayLabel: { color: colors.white, textAlign: 'center' },
+  weekdayLabel: { color: colors.white, fontFamily: fontFamily.semibold, textAlign: 'center' },
   compactWeekdayLabel: { fontSize: 12 },
-  calendarGrid: { flex: 1, minHeight: 0 },
+  calendarGrid: { flex: 1, minHeight: 0, gap: weekGap },
   calendarWeek: { flex: 1, minHeight: 0, width: '100%', overflow: 'hidden' },
-  eventBarSlot: { position: 'absolute' },
+  eventBarSlot: { position: 'absolute', top: 0 },
   eventBar: { flexDirection: 'row', alignItems: 'center', gap: 3, borderRadius: dayCellRadius, paddingHorizontal: spacing.xs, overflow: 'hidden' },
+  compactEventBar: { gap: 2, paddingHorizontal: 2 },
   dayCell: { flex: 1, borderRadius: dayCellRadius, overflow: 'hidden' },
   todayHighlight: { ...StyleSheet.absoluteFill },
-  dayNumber: { color: colors.white, textAlign: 'center', lineHeight: dayLineHeight, includeFontPadding: false },
+  dayNumber: { color: colors.white, fontFamily: fontFamily.semibold, textAlign: 'center', lineHeight: dayLineHeight, includeFontPadding: false },
   compactDayNumber: { fontSize: 11, lineHeight: compactCalendar.dayHeight },
   eventFade: { position: 'absolute', left: 0, top: 0, bottom: 0, width: '50%' },
   eventLeadFade: { position: 'absolute', left: 0, top: 0, bottom: 0, width: '15%' },
-  eventLogo: { padding: 2 },
-  eventTitle: { color: colors.white, flexShrink: 1, minWidth: 0, lineHeight: eventLaneHeight, includeFontPadding: false },
-  compactEventTitle: { fontSize: 10, lineHeight: compactCalendar.laneHeight },
+  eventTitle: { color: colors.white, flexShrink: 1, minWidth: 0, fontSize: 12, lineHeight: eventLaneHeight, includeFontPadding: false },
+  compactEventTitle: { fontSize: 8, lineHeight: compactLaneHeight },
   overflowRow: { flexDirection: 'row', alignItems: 'center' },
   overflowCell: { flex: 1, minWidth: 0 },
+  outsideMonth: { opacity: outsideMonthOpacity },
   overflowText: { color: colors.white, fontSize: 11, lineHeight: overflowLineHeight, textAlign: 'center', includeFontPadding: false },
-  compactOverflowText: { fontSize: 10, lineHeight: compactLaneHeight },
-  container: { flex: 1, backgroundColor: colors.bg, padding: spacing.lg },
-  compactContainer: { paddingHorizontal: 14, paddingBottom: spacing.md },
+  compactOverflowText: { fontSize: 10, lineHeight: compactOverflowLineHeight },
+  container: { flex: 1, paddingVertical: spacing.lg, paddingHorizontal: spacing.md },
+  compactContainer: { paddingHorizontal: spacing.sm, paddingBottom: spacing.md },
   title: { ...text.title, color: colors.white, marginBottom: spacing.xs },
   compactTitle: { ...text.header, marginBottom: 0 },
   swipeArea: { flex: 1, minHeight: 0 },
