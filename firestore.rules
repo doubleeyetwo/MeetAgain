@@ -1144,6 +1144,27 @@ service cloud.firestore {
         && request.resource.data.expiresAt <= request.time + duration.value(305, 'm');
       allow delete: if request.auth != null && request.auth.uid == userId;
     }
+    // Imported event details are private to the calendar owner.
+    match /calendarEventImports/{userId} {
+      function isCalendarOwner() {
+        return request.auth != null && request.auth.uid == userId;
+      }
+      function validEventSnapshot() {
+        let data = request.resource.data;
+        let fields = ['rangeStart', 'rangeEnd', 'events', 'lastUpdated'];
+        return data.keys().hasAll(fields)
+          && data.keys().hasOnly(fields)
+          && data.rangeStart is timestamp
+          && data.rangeEnd is timestamp
+          && data.rangeEnd > data.rangeStart
+          && data.events is list
+          && data.events.size() <= 1000
+          && data.lastUpdated == request.time;
+      }
+      allow get, delete: if isCalendarOwner();
+      allow create, update: if isCalendarOwner() && validEventSnapshot();
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

@@ -1,6 +1,6 @@
 import { deleteDoc, doc, getDoc, getDocFromServer, serverTimestamp, setDoc, Timestamp, writeBatch } from 'firebase/firestore';
 import { db } from '@/config/firebase';
-import { buildImportChunks, buildImportRange, BusyInterval, parseBusyIntervals, parseGoogleEvents } from '@/features/calendar/googleCalendarHelpers';
+import { buildImportChunks, buildImportRange, BusyInterval, parseBusyIntervals, parseGoogleAllDayEvent, parseGoogleEvents, parseGoogleTimedEvent } from '@/features/calendar/googleCalendarHelpers';
 import { clearGoogleCalendarToken } from '@/features/calendar/googleCalendarTokenCache';
 
 export { buildImportChunks, buildImportRange, parseBusyIntervals } from '@/features/calendar/googleCalendarHelpers';
@@ -125,12 +125,25 @@ export async function importGoogleCalendar(uid: string, accessToken: string, now
   const events = parseGoogleEvents(rawEvents);
 
 
-  await setDoc(doc(db, 'calendarImports', uid), {
+  const batch = writeBatch(db);
+
+  const snapshotFields = {
     rangeStart: Timestamp.fromDate(start),
     rangeEnd: Timestamp.fromDate(end),
-    busy,
     lastUpdated: serverTimestamp(),
+  };
+
+  batch.set(doc(db, 'calendarImports', uid), {
+    ...snapshotFields,
+    busy,
   });
+
+  batch.set(doc(db, 'calendarEventImports', uid), {
+    ...snapshotFields,
+    events,
+  });
+
+  await batch.commit();
 }
 
 export async function getGoogleCalendarSnapshot(uid: string, source: 'default' | 'server' = 'default'): Promise<CalendarSnapshot | null> {
@@ -153,6 +166,24 @@ export async function getGoogleCalendarSnapshot(uid: string, source: 'default' |
   };
 }
 
+export async function getImportedGoogleEvents(uid: string) {
+  const snapshot = await getDoc(doc(db, 'calendarEventImports', uid));
+  if (!snapshot.exists()) return [];
+
+  const { events } = snapshot.data();
+  if (!Array.isArray(events)) throw new Error('The saved Google Calendar events are invalid. Refresh the import in Settings.');
+
+  return events.flatMap((value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+
+    const { id, title, startDate, endDateExclusive, startDateTime, endDateTimeExclusive } = value as Record<string, unknown>;
+    // Reuse the import validators for the normalized fields stored in Firestore.
+    const event = parseGoogleAllDayEvent({ id, summary: title, start: { date: startDate }, end: { date: endDateExclusive } })
+      ?? parseGoogleTimedEvent({ id, summary: title, start: { dateTime: startDateTime }, end: { dateTime: endDateTimeExclusive } });
+    return event ? [event] : [];
+  });
+}
+
 export async function getCalendarSharing(uid: string): Promise<boolean> {
   return (await getDoc(doc(db, 'calendarSharing', uid))).exists();
 }
@@ -170,6 +201,7 @@ export async function disconnectGoogleCalendar(uid: string): Promise<void> {
   clearGoogleCalendarToken(uid);
   const batch = writeBatch(db);
   batch.delete(doc(db, 'calendarImports', uid));
+  batch.delete(doc(db, 'calendarEventImports', uid));
   batch.delete(doc(db, 'calendarSharing', uid));
   await batch.commit();
 }

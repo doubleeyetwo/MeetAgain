@@ -4,6 +4,8 @@ const tokens = new Map<string, CachedToken>();
 const MAX_TOKEN_LIFETIME_MS = 60 * 60 * 1000;
 const DEFAULT_TOKEN_LIFETIME_MS = 60 * 60 * 1000;
 const STORAGE_PREFIX = 'meetagain:google-calendar-token:';
+// Legacy tokens were issued before the import requested read-only event access.
+const TOKEN_CACHE_VERSION = 2;
 
 // sessionStorage survives a page reload but is cleared when the tab session ends.
 // Native runtimes keep the in-memory cache only; no unencrypted persistent storage is used.
@@ -26,7 +28,9 @@ export function rememberGoogleCalendarToken(uid: string, accessToken: string, ex
     : DEFAULT_TOKEN_LIFETIME_MS;
   const cached = { accessToken, expiresAt: now + Math.min(requestedLifetime, MAX_TOKEN_LIFETIME_MS) };
   tokens.set(uid, cached);
-  try { sessionStore()?.setItem(storageKey(uid), JSON.stringify(cached)); } catch { /* Storage may be unavailable or full. */ }
+  try {
+    sessionStore()?.setItem(storageKey(uid), JSON.stringify({ ...cached, version: TOKEN_CACHE_VERSION }));
+  } catch { /* Storage may be unavailable or full. */ }
 }
 
 export function getGoogleCalendarToken(uid: string, now = Date.now()): string | null {
@@ -37,6 +41,7 @@ export function getGoogleCalendarToken(uid: string, now = Date.now()): string | 
       if (raw) {
         const parsed: unknown = JSON.parse(raw);
         if (parsed && typeof parsed === 'object' && 'accessToken' in parsed && 'expiresAt' in parsed
+          && 'version' in parsed && parsed.version === TOKEN_CACHE_VERSION
           && typeof parsed.accessToken === 'string' && parsed.accessToken
           && typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt)) {
           cached = { accessToken: parsed.accessToken, expiresAt: parsed.expiresAt };

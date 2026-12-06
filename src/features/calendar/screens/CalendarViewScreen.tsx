@@ -1,25 +1,55 @@
 import { useCallback, useMemo, useState } from 'react';
-import { PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
+import { collection, onSnapshot, query, Timestamp, where } from 'firebase/firestore';
+import { db } from '@/config/firebase';
+import { PanResponder, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, spacing, text } from '@/theme';
+import { LinearGradient } from 'expo-linear-gradient';
+import { colors, gradientDirection, gradients, spacing, text } from '@/theme';
+import { useAuth } from '@/features/auth/AuthContext';
+import { getImportedGoogleEvents } from '@/features/calendar/googleCalendar';
+import { LogoMark } from '@/components/Logo';
+import type { MeetEvent } from '@/types/models';
 
-const visibleEventLanes = [0, 1];
+const eventLaneHeight = 18;
+const eventLaneGap = 5;
+const dayLineHeight = 18;
+const dayCellInset = 3;
+const dayCellRadius = 6;
+const overflowLineHeight = 14;
+const compactLaneHeight = 13;
+const compactCalendar = { maxEventLanes: 2, laneHeight: compactLaneHeight, overflowHeight: compactLaneHeight, laneGap: 4, dayHeight: 12, inset: 6, verticalInset: 1 };
+const regularCalendar = { maxEventLanes: 4, laneHeight: eventLaneHeight, overflowHeight: overflowLineHeight, laneGap: eventLaneGap, dayHeight: dayLineHeight, inset: dayCellInset, verticalInset: spacing.xs };
 
-const sampleEvents = [
-  { title: 'Sample event', start: new Date(2026, 11, 4), end: new Date(2026, 11, 8), color: colors.primaryAccent },
-  { title: 'Saturday event', start: new Date(2026, 11, 5), end: new Date(2026, 11, 5), color: colors.linkAccent },
-  { title: 'Saturday lunch', start: new Date(2026, 11, 5), end: new Date(2026, 11, 5), color: colors.linkAccent },
-  { title: 'Weekend trip', start: new Date(2026, 11, 5), end: new Date(2026, 11, 6), color: colors.primaryAccent },
+const eventColors = [
+  // For event colors to be displayed on the page (uses event ID so that its consistent across refreshes and things)
+  '#ff6b6b', // red
+  '#ffa94d', // orange
+  '#ffd43b', // yellow
+  '#51cf66', // green
+  '#74c0fc', // blue
+  '#b197fc', // purple
 ];
 
-function getWeekEventLanes(week: Date[]) {
-  const segments = sampleEvents.flatMap((event) => {
+type GridEvent = {
+  id: string;
+  title: string;
+  start: Date;
+  end: Date;
+  color: string;
+  source: 'google' | 'meetagain';
+};
+type ImportedEvent = Awaited<ReturnType<typeof getImportedGoogleEvents>>[number];
+
+function getWeekEventLanes(week: Date[], events: GridEvent[]) {
+  const segments = events.flatMap((event) => {
     const startColumn = week.findIndex((date) => date >= event.start && date <= event.end);
     if (startColumn === -1) return [];
 
     const span = week.filter((date) => date >= event.start && date <= event.end).length;
     return [{ ...event, startColumn, span }];
   }).sort((a, b) => a.startColumn - b.startColumn);
+
 
   const laneEnds: number[] = [];
   return segments.map((segment) => {
@@ -31,8 +61,19 @@ function getWeekEventLanes(week: Date[]) {
   });
 }
 
-function countHiddenEvents(week: Date[], segments: ReturnType<typeof getWeekEventLanes>) {
-  const hiddenSegments = segments.filter((segment) => segment.lane >= visibleEventLanes.length);
+function getAvailableEventHeight(weekHeight: number, fontScale: number, metrics: typeof compactCalendar) {
+  // Leave room in every week for the date and overflow label before allocating event lanes.
+  return Math.floor(weekHeight) - (metrics.dayHeight + metrics.overflowHeight) * fontScale - 2 * metrics.verticalInset;
+}
+
+function getVisibleLaneCount(weekHeight: number, fontScale: number, metrics: typeof compactCalendar) {
+  const availableHeight = getAvailableEventHeight(weekHeight, fontScale, metrics);
+  const laneHeight = metrics.laneHeight * fontScale + metrics.laneGap;
+  return Math.max(0, Math.min(metrics.maxEventLanes, Math.floor((availableHeight + metrics.laneGap) / laneHeight)));
+}
+
+function countHiddenEvents(week: Date[], segments: ReturnType<typeof getWeekEventLanes>, visibleLaneCount: number) {
+  const hiddenSegments = segments.filter((segment) => segment.lane >= visibleLaneCount);
   return week.map((_, column) => hiddenSegments.filter(({ startColumn, span }) => (
     column >= startColumn && column < startColumn + span
   )).length);
@@ -44,12 +85,155 @@ function offsetDate(date: Date, days: number) {
   return result;
 }
 
+function getAllDayGridDates(startDate: string, endDateExclusive: string) {
+  const start = new Date(`${startDate}T00:00:00`);
+  const endAtMidnight = new Date(`${endDateExclusive}T00:00:00`);
+
+  const end = offsetDate(endAtMidnight, -1);
+
+  return { start, end };
+}
+
+function getTimedGridDates(startDateTime: string, endDateTimeExclusive: string) {
+  const startMoment = new Date(startDateTime);
+  const lastOccupiedMoment = new Date(Date.parse(endDateTimeExclusive) - 1);
+
+  const start = new Date(
+    startMoment.getFullYear(),
+    startMoment.getMonth(),
+    startMoment.getDate(),
+  );
+
+  const end = new Date(
+    lastOccupiedMoment.getFullYear(),
+    lastOccupiedMoment.getMonth(),
+    lastOccupiedMoment.getDate(),
+  );
+
+  return { start, end };
+}
+
 function formatDateInput(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
+function getEventColor(id: string): string {
+  let hash = 0;
+
+  for (let index = 0; index < id.length; index += 1) {
+    const characterCode = id.charCodeAt(index);
+    hash = (hash * 31 + characterCode) >>> 0;
+  }
+
+  return eventColors[hash % eventColors.length];
+}
+
+function getDeepEventColor(color: string, brightness = 0.75, channelCurve = 1.6): string {
+  const channels = [1, 3, 5].map((index) => {
+    const channel = Number.parseInt(color.slice(index, index + 2), 16) / 255;
+    // Darken weaker channels more to keep the gradient start saturated.
+    return Math.round(channel ** channelCurve * brightness * 255).toString(16).padStart(2, '0');
+  });
+  return `#${channels.join('')}`;
+}
+
+function getEventLeadColors(color: string) {
+  const deepColor = getDeepEventColor(color, 0.62, 2.6);
+  return [deepColor, `${deepColor}00`] as const;
+}
+
+function toGridEvent(event: ImportedEvent): GridEvent {
+  const dates = 'startDate' in event
+    ? getAllDayGridDates(event.startDate, event.endDateExclusive)
+    : getTimedGridDates(event.startDateTime, event.endDateTimeExclusive);
+  return { id: event.id, title: event.title, ...dates, color: getEventColor(event.id), source: 'google' };
+}
+
+function toMeetAgainGridEvent(event: MeetEvent): GridEvent {
+  const id = `meetagain:${event.id}`;
+
+  const startDateTime = event.startAt.toDate().toISOString();
+  const endDateTime = event.endAt.toDate().toISOString();
+  const dates = getTimedGridDates(startDateTime, endDateTime);
+  return { id, title: event.title, ...dates, color: getEventColor(event.id), source: 'meetagain' };
+}
+
 export function CalendarViewScreen() {
+  const { user } = useAuth();
+  const uid = user?.uid;
+  const [imported, setImported] = useState<{ uid: string; events: GridEvent[]; failed: boolean } | null>(null);
+  const [meetAgain, setMeetAgain] = useState<{
+    uid: string;
+    events: GridEvent[];
+    failed: boolean;
+  } | null>(null);
+  useFocusEffect(useCallback(() => {
+    if (!uid) return;
+    let active = true;
+
+    // Refresh after returning from Settings. Ignore reads that finish after blur or sign-out.
+    void getImportedGoogleEvents(uid).then((events) => {
+      if (active) setImported({ uid, events: events.map(toGridEvent), failed: false });
+    }).catch(() => {
+      if (active) setImported({ uid, events: [], failed: true });
+    });
+
+    return () => { active = false; };
+  }, [uid]));
+
+  useFocusEffect(useCallback(() => {
+    if (!uid) return;
+
+    const eventsQuery = query(
+      collection(db, 'events'),
+      where('participantIds', 'array-contains', uid),
+    );
+
+    const unsubscribe = onSnapshot(
+      eventsQuery,
+      (snapshot) => {
+        const events = snapshot.docs.flatMap((eventDoc) => {
+          const data = eventDoc.data() as Omit<MeetEvent, 'id'>;
+          if (!(data.startAt instanceof Timestamp) || !(data.endAt instanceof Timestamp)) {
+            return [];
+          }
+
+          const startMs = data.startAt.toMillis();
+          const endMs = data.endAt.toMillis();
+
+          if (endMs < startMs || endMs === startMs) {
+            return [];
+          }
+
+          if (data.status === 'cancelled' || data.rsvps?.[uid] === 'no') {
+            return [];
+          }
+
+          return [toMeetAgainGridEvent({ ...data, id: eventDoc.id })];
+        });
+
+        setMeetAgain({ uid, events, failed: false });
+      },
+      () => setMeetAgain({ uid, events: [], failed: true }),
+    );
+
+    return unsubscribe;
+  }, [uid]));
+
+  const currentImport = imported?.uid === uid ? imported : null;
+  const currentMeetAgain = meetAgain?.uid === uid ? meetAgain : null;
+  const googleEvents = currentImport?.events ?? [];
+  const meetAgainEvents = currentMeetAgain?.events ?? [];
+
+  const events: GridEvent[] = [
+    ...googleEvents,
+    ...meetAgainEvents,
+  ];
   const { top } = useSafeAreaInsets();
+  const { fontScale, width } = useWindowDimensions();
+  const compact = width <= 480;
+  const metrics = compact ? compactCalendar : regularCalendar;
+  const [gridHeight, setGridHeight] = useState(0);
   const today = formatDateInput(new Date());
   const [visibleMonth, setVisibleMonth] = useState(() => {
     const now = new Date();
@@ -82,24 +266,35 @@ export function CalendarViewScreen() {
       return offsetDate(firstVisibleDay, dayOffset);
     });
   });
+  const weekHeight = gridHeight / weeks.length;
+  const visibleLaneCount = getVisibleLaneCount(weekHeight, fontScale, metrics);
+  const eventHeight = getAvailableEventHeight(weekHeight, fontScale, metrics);
+  const laneGap = compact && visibleLaneCount > 0
+    ? Math.max(0, (eventHeight - visibleLaneCount * metrics.laneHeight * fontScale) / visibleLaneCount)
+    : metrics.laneGap;
+  const visibleEventLanes = Array.from({ length: visibleLaneCount }, (_, lane) => lane);
   return (
-    <View style={[styles.container, { paddingTop: top + spacing.lg }]} {...swipeResponder.panHandlers}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+    <View style={[styles.container, compact && styles.compactContainer, { paddingTop: top + spacing.lg }]} {...swipeResponder.panHandlers}>
+      <View style={[styles.monthRow, compact && styles.compactMonthRow]}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Previous month"
+          style={compact ? styles.monthArrow : undefined}
+          hitSlop={6}
           onPress={() => shiftMonth(-1)}
         >
           <Text style={{ color: colors.white }}>‹</Text>
         </Pressable>
 
-        <Text style={styles.title}>
+        <Text style={[styles.title, compact && styles.compactTitle]}>
           {visibleMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
         </Text>
 
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Next month"
+          style={compact ? styles.monthArrow : undefined}
+          hitSlop={6}
           onPress={() => shiftMonth(1)}
         >
           <Text style={{ color: colors.white }}>›</Text>
@@ -108,85 +303,142 @@ export function CalendarViewScreen() {
       <View style={styles.weekdayRow}>
         {['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((label) => (
           <View key={label} style={{ flex: 1 }}>
-            <Text style={{ color: colors.white, textAlign: 'center' }}>{label}</Text>
+            <Text style={[styles.weekdayLabel, compact && styles.compactWeekdayLabel]}>{label}</Text>
           </View>
         ))}
       </View>
-      {weeks.map((week) => {
-        const segments = getWeekEventLanes(week);
-        const hiddenCounts = countHiddenEvents(week, segments);
+      {currentImport?.failed && (
+        <Text accessibilityRole="alert" style={styles.overflowText}>Couldn’t load Google Calendar events.</Text>
+      )}
+      <View style={styles.calendarGrid} onLayout={({ nativeEvent }) => setGridHeight(nativeEvent.layout.height)}>
+        {weeks.map((week) => {
+          const segments = getWeekEventLanes(week, events);
+          const hiddenCounts = countHiddenEvents(week, segments, visibleLaneCount);
 
-        return (
-          <View key={formatDateInput(week[0])} style={styles.calendarWeek}>
-            <View style={{ flexDirection: 'row' }}>
-              {week.map((date) => {
-            const isToday = formatDateInput(date) === today;
-            const isInVisibleMonth = date.getMonth() === visibleMonth.getMonth();
+          return (
+            <View key={formatDateInput(week[0])} style={[styles.calendarWeek, { paddingBottom: metrics.verticalInset }]}>
+              <View style={{ flexDirection: 'row' }}>
+                {week.map((date) => {
+                  const dateKey = formatDateInput(date);
+                  const isToday = dateKey === today;
+                  const isInVisibleMonth = date.getMonth() === visibleMonth.getMonth();
 
-            return (
-              <View key={formatDateInput(date)} style={{ flex: 1 }}>
-                <Text
-                  style={{
-                    color: colors.white,
-                    textAlign: 'center',
-                    opacity: isInVisibleMonth ? 1 : 0.4,
-                    backgroundColor: isToday ? colors.primaryAccent : null,
-                    borderRadius: 8
-                  }}
-                >
-                  {date.getDate()}
-                </Text>
-              </View>
-            );
-          })}
-            </View>
-            <View style={styles.eventRows}>
-              {visibleEventLanes.map((lane) => (
-                <View key={lane} style={styles.eventRow}>
-                  {segments.filter((segment) => segment.lane === lane).map((segment) => (
+                  return (
                     <View
-                      key={segment.title}
-                      style={[styles.eventBar, {
-                        left: `${segment.startColumn * 100 / 7}%`,
-                        width: `${segment.span * 100 / 7}%`,
-                        backgroundColor: segment.color,
+                      key={dateKey}
+                      style={[styles.dayCell, {
+                        marginHorizontal: metrics.inset,
+                        opacity: isInVisibleMonth ? 1 : 0.4,
+                        backgroundColor: isToday || (compact && !isInVisibleMonth) ? 'transparent' : colors.cardLighter,
                       }]}
                     >
-                      <Text numberOfLines={1} style={{ color: colors.white }}>
-                        {segment.title}
-                      </Text>
+                      {isToday && (
+                        <LinearGradient
+                          colors={gradients.purpleAccent}
+                          {...gradientDirection.horizontal}
+                          pointerEvents="none"
+                          style={styles.todayHighlight}
+                        />
+                      )}
+                      <Text style={[styles.dayNumber, compact && styles.compactDayNumber]}>{date.getDate()}</Text>
                     </View>
-                  ))}
-                </View>
-              ))}
-            </View>
-            {hiddenCounts.some((count) => count > 0) && (
-              <View style={styles.overflowRow}>
-                {hiddenCounts.map((count, column) => (
-                  <View key={formatDateInput(week[column])} style={styles.overflowCell}>
-                    {count > 0 && <Text style={styles.overflowText}>+{count} more</Text>}
+                  );
+                })}
+              </View>
+              <View style={{ marginTop: metrics.verticalInset, gap: laneGap }}>
+                {visibleEventLanes.map((lane) => (
+                  <View key={lane} style={{ height: metrics.laneHeight * fontScale }}>
+                    {segments.filter((segment) => segment.lane === lane).map((segment) => (
+                      <View
+                        key={segment.id}
+                        style={[styles.eventBarSlot, {
+                          paddingHorizontal: metrics.inset,
+                          left: `${segment.startColumn * 100 / 7}%`,
+                          width: `${segment.span * 100 / 7}%`,
+                        }]}
+                      >
+                        <View style={[styles.eventBar, { backgroundColor: segment.color }]}>
+                          <LinearGradient
+                            colors={[getDeepEventColor(segment.color), segment.color]}
+                            locations={[0.15, 1]}
+                            start={{ x: 0, y: 0.5 }}
+                            end={{ x: 1, y: 0.5 }}
+                            pointerEvents="none"
+                            style={styles.eventFade}
+                          />
+                          <LinearGradient
+                            colors={getEventLeadColors(segment.color)}
+                            locations={[0.66, 1]}
+                            {...gradientDirection.horizontal}
+                            pointerEvents="none"
+                            style={styles.eventLeadFade}
+                          />
+                          {segment.source === 'meetagain' && (
+                            <View style={styles.eventLogo}>
+                            <LogoMark size={compact ? 8 : 10} />
+                            </View>
+                          )}
+                          <Text
+                            accessibilityLabel={`${segment.title}, ${segment.source === 'meetagain' ? 'MeetAgain' : 'Google Calendar'}`}
+                            numberOfLines={1}
+                            style={[styles.eventTitle, compact && styles.compactEventTitle]}
+                          >
+                            {segment.title}
+                          </Text>
+                        </View>
+                      </View>
+                    ))}
                   </View>
                 ))}
               </View>
-            )}
-          </View>
-        );
-      })}
+              <View style={[styles.overflowRow, {
+                height: metrics.overflowHeight * fontScale,
+                marginTop: compact && visibleLaneCount > 0 ? laneGap : 0,
+              }]}>
+                {hiddenCounts.map((count, column) => (
+                  <View key={formatDateInput(week[column])} style={styles.overflowCell}>
+                    {count > 0 && (
+                      <Text numberOfLines={1} style={[styles.overflowText, compact && styles.compactOverflowText]}>
+                        +{count} more
+                      </Text>
+                    )}
+                  </View>
+                ))}
+              </View>
+            </View>
+          );
+        })}
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  monthRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  compactMonthRow: { marginBottom: spacing.md },
+  monthArrow: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.cardDarker },
   weekdayRow: { flexDirection: 'row', width: '100%', marginBottom: spacing.sm },
-  // Share the remaining screen height across all six weeks.
-  calendarWeek: { flexGrow: 1, width: '100%', paddingBottom: spacing.sm },
-  eventRows: { marginTop: spacing.xs },
-  // Reserve both sample lanes in every week to keep the date rows aligned.
-  eventRow: { height: spacing.lg },
-  eventBar: { position: 'absolute', borderRadius: 8, paddingHorizontal: spacing.xs },
-  overflowRow: { flexDirection: 'row' },
-  overflowCell: { flex: 1 },
-  overflowText: { color: colors.white, fontSize: 11, textAlign: 'center' },
+  weekdayLabel: { color: colors.white, textAlign: 'center' },
+  compactWeekdayLabel: { fontSize: 12 },
+  calendarGrid: { flex: 1, minHeight: 0 },
+  calendarWeek: { flex: 1, minHeight: 0, width: '100%', overflow: 'hidden' },
+  eventBarSlot: { position: 'absolute' },
+  eventBar: { flexDirection: 'row', alignItems: 'center', gap: 3, borderRadius: dayCellRadius, paddingHorizontal: spacing.xs, overflow: 'hidden' },
+  dayCell: { flex: 1, borderRadius: dayCellRadius, overflow: 'hidden' },
+  todayHighlight: { ...StyleSheet.absoluteFill },
+  dayNumber: { color: colors.white, textAlign: 'center', lineHeight: dayLineHeight, includeFontPadding: false },
+  compactDayNumber: { fontSize: 11, lineHeight: compactCalendar.dayHeight },
+  eventFade: { position: 'absolute', left: 0, top: 0, bottom: 0, width: '50%' },
+  eventLeadFade: { position: 'absolute', left: 0, top: 0, bottom: 0, width: '15%' },
+  eventLogo: { padding: 2 },
+  eventTitle: { color: colors.white, flexShrink: 1, minWidth: 0, lineHeight: eventLaneHeight, includeFontPadding: false },
+  compactEventTitle: { fontSize: 10, lineHeight: compactCalendar.laneHeight },
+  overflowRow: { flexDirection: 'row', alignItems: 'center' },
+  overflowCell: { flex: 1, minWidth: 0 },
+  overflowText: { color: colors.white, fontSize: 11, lineHeight: overflowLineHeight, textAlign: 'center', includeFontPadding: false },
+  compactOverflowText: { fontSize: 10, lineHeight: compactLaneHeight },
   container: { flex: 1, backgroundColor: colors.bg, padding: spacing.lg },
+  compactContainer: { paddingHorizontal: 14, paddingBottom: spacing.md },
   title: { ...text.title, color: colors.white, marginBottom: spacing.xs },
+  compactTitle: { ...text.header, marginBottom: 0 },
 });
