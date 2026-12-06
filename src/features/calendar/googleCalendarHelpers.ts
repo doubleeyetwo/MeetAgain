@@ -41,12 +41,11 @@ export function parseBusyIntervals(value: unknown): BusyInterval[] {
 }
 
 export const GOOGLE_FREEBUSY_SCOPE = 'https://www.googleapis.com/auth/calendar.freebusy';
-// Requested only from users who turned "Make Calendar Private" off.
+// Lets the import show your own events on your month calendar. Friends see the details only if
+// "Make Calendar Private" is off; that is enforced by what is shared, not by this scope.
 export const GOOGLE_EVENTS_READONLY_SCOPE = 'https://www.googleapis.com/auth/calendar.events.readonly';
 
-export function googleCalendarScopes(includeDetails: boolean): string[] {
-  return includeDetails ? [GOOGLE_FREEBUSY_SCOPE, GOOGLE_EVENTS_READONLY_SCOPE] : [GOOGLE_FREEBUSY_SCOPE];
-}
+export const GOOGLE_CALENDAR_SCOPES = [GOOGLE_FREEBUSY_SCOPE, GOOGLE_EVENTS_READONLY_SCOPE];
 
 // Google returns granted scopes as one space-separated string.
 export function parseGrantedScopes(value: unknown): string[] | undefined {
@@ -141,4 +140,95 @@ export function parseStoredEventDetails(value: unknown): CalendarEventDetail[] |
     events.push(event);
   }
   return events;
+}
+
+function isCalendarDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+
+  const date = new Date(`${value}T00:00:00Z`);
+  // Reject dates JavaScript silently rolls into the next month.
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+export function parseGoogleAllDayEvent(value: unknown) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const { id, summary, start, end } = value as Record<string, unknown>;
+  if (typeof id !== 'string' || id.trim() === '') {
+    return null;
+  }
+
+  if (
+    typeof start !== 'object' || start === null || Array.isArray(start) ||
+    typeof end !== 'object' || end === null || Array.isArray(end)
+  ) {
+    return null;
+  }
+
+  const startDate = (start as Record<string, unknown>).date;
+  const endDate = (end as Record<string, unknown>).date;
+
+  if (!isCalendarDate(startDate) || !isCalendarDate(endDate) || endDate <= startDate) {
+    return null;
+  }
+
+  const title = typeof summary === 'string' ? summary.trim() : '';
+
+  return {
+    id,
+    title: title || 'Untitled event',
+    startDate,
+    endDateExclusive: endDate,
+  };
+}
+
+export function parseGoogleTimedEvent(value: unknown) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const { id, summary, start, end } = value as Record<string, unknown>;
+  if (typeof id !== 'string' || id.trim() === '') {
+    return null;
+  }
+
+  if (
+    typeof start !== 'object' || start === null || Array.isArray(start) ||
+    typeof end !== 'object' || end === null || Array.isArray(end)
+  ) {
+    return null;
+  }
+
+  const startDateTime = (start as Record<string, unknown>).dateTime;
+  const endDateTime = (end as Record<string, unknown>).dateTime;
+
+  if (typeof startDateTime !== 'string' || typeof endDateTime !== 'string') {
+    return null;
+  }
+
+  const startMs = Date.parse(startDateTime);
+  const endMs = Date.parse(endDateTime);
+
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    return null;
+  }
+
+  const title = typeof summary === 'string' ? summary.trim() : '';
+
+  return {
+    id,
+    title: title || 'Untitled event',
+    startDateTime,
+    endDateTimeExclusive: endDateTime,
+  };
+}
+
+export function parseGoogleEvents(items: unknown[]) {
+  return items.flatMap((item) => {
+    const event = parseGoogleAllDayEvent(item) ?? parseGoogleTimedEvent(item);
+
+    return event === null ? [] : [event];
+  });
 }

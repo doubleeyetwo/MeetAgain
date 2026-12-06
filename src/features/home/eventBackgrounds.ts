@@ -28,8 +28,8 @@ const photos = {
   ],
 };
 
-function categoryPhotos(category: string): string[] {
-  switch (category.toLowerCase()) {
+function builtInCategoryPhotos(category?: string): string[] | null {
+  switch (category?.trim().toLowerCase()) {
     case 'food & dining':
       return photos.food;
     case 'outdoors':
@@ -41,8 +41,30 @@ function categoryPhotos(category: string): string[] {
     case 'sports & fitness':
       return photos.sports;
     default:
-      return photos.other;
+      return null;
   }
+}
+
+function categoryPhotos(category: string): string[] {
+  return builtInCategoryPhotos(category) ?? photos.other;
+}
+
+function pickStablePhoto(options: string[], eventId: string): string {
+  // Stable selection: an event keeps the same fallback photo.
+  const hash = Array.from(eventId).reduce(
+    (value, character) => value + character.charCodeAt(0),
+    0
+  );
+
+  return options[hash % options.length];
+}
+
+export function getCategoryDefaultPhotoUri(
+  category: string | undefined,
+  eventId: string,
+): string | null {
+  const options = builtInCategoryPhotos(category);
+  return options ? pickStablePhoto(options, eventId) : null;
 }
 
 export function getEventBackground(
@@ -54,13 +76,5 @@ export function getEventBackground(
     return { uri: eventPhoto };
   }
 
-  const options = categoryPhotos(category);
-
-  // Stable selection: an event keeps the same fallback photo.
-  const hash = Array.from(eventId).reduce(
-    (value, character) => value + character.charCodeAt(0),
-    0
-  );
-
-  return { uri: options[hash % options.length] };
+  return { uri: pickStablePhoto(categoryPhotos(category), eventId) };
 }

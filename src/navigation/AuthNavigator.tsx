@@ -15,7 +15,7 @@ export function AuthNavigator() {
 
   return (
     <Stack.Navigator
-      screenOptions={{ headerShown: false }}
+      screenOptions={{ headerShown: false, fullScreenGestureEnabled: false }}
     >
       {profilePending ? (
         // Removing signed-out routes forces the router to show setup even when

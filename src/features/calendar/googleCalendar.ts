@@ -10,6 +10,9 @@ import {
   MAX_EVENT_DETAILS,
   parseBusyIntervals,
   parseCalendarEvents,
+  parseGoogleAllDayEvent,
+  parseGoogleEvents,
+  parseGoogleTimedEvent,
   parseStoredEventDetails,
 } from '@/features/calendar/googleCalendarHelpers';
 import { clearGoogleCalendarToken } from '@/features/calendar/googleCalendarTokenCache';
@@ -32,7 +35,8 @@ export type CalendarDetailsSnapshot = {
 
 const FREEBUSY_URL = 'https://www.googleapis.com/calendar/v3/freeBusy';
 const EVENTS_URL = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
-const EVENT_FIELDS = 'nextPageToken,items(status,transparency,summary,location,start,end,attendees(self,resource,displayName,email,responseStatus))';
+// id is needed for your own month calendar; the rest also feeds the details friends may see.
+const EVENT_FIELDS = 'nextPageToken,items(id,status,transparency,summary,location,start,end,attendees(self,resource,displayName,email,responseStatus))';
 
 async function throwGoogleError(uid: string, response: Response): Promise<never> {
   if (response.status === 401 || response.status === 403) {
@@ -52,8 +56,10 @@ function queryString(params: Record<string, string>) {
   return Object.entries(params).map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&');
 }
 
-async function fetchEventDetails(uid: string, accessToken: string, start: Date, end: Date): Promise<CalendarEventDetail[]> {
-  const events: CalendarEventDetail[] = [];
+// Downloads the raw Google event items once per import. Both the owner's month calendar and the
+// details shared with friends are parsed from this one list.
+async function fetchGoogleEvents(uid: string, accessToken: string, start: Date, end: Date): Promise<unknown[]> {
+  const items: unknown[] = [];
   let pageToken: string | undefined;
   do {
     const params: Record<string, string> = {
@@ -70,20 +76,24 @@ async function fetchEventDetails(uid: string, accessToken: string, start: Date, 
     });
     if (!response.ok) await throwGoogleError(uid, response);
     const result = await response.json() as { items?: unknown; nextPageToken?: unknown };
-    events.push(...parseCalendarEvents(result.items));
-    if (events.length > MAX_EVENT_DETAILS) throw new Error('This calendar has too many events to share details for at once.');
+    const pageItems = result.items ?? [];
+    if (!Array.isArray(pageItems)) throw new Error('Google returned an invalid calendar response.');
+    items.push(...pageItems);
+    if (items.length > MAX_EVENT_DETAILS) throw new Error('This calendar has too many events to import at once.');
     pageToken = typeof result.nextPageToken === 'string' && result.nextPageToken ? result.nextPageToken : undefined;
   } while (pageToken);
-  return events;
+  return items;
 }
 
-// includeDetails is true only when the user turned "Make Calendar Private" off and granted event access.
-// Otherwise any previously saved event details are deleted in the same write.
+// includeEvents: Google granted read-only event access, so your events are saved for your own
+// month calendar (owner-only). shareDetails: "Make Calendar Private" is off, so the same events are
+// also saved where accepted friends may read them. Whatever is not saved this time is deleted in
+// the same write, so no stale copy outlives an import.
 export async function importGoogleCalendar(
   uid: string,
   accessToken: string,
   now = new Date(),
-  { includeDetails = false }: { includeDetails?: boolean } = {},
+  { includeEvents = false, shareDetails = false }: { includeEvents?: boolean; shareDetails?: boolean } = {},
 ): Promise<void> {
   if (!uid || !accessToken) throw new Error('Sign in to Google Calendar and try again.');
   const { start, end } = buildImportRange(now);
@@ -105,25 +115,24 @@ export async function importGoogleCalendar(
     busy.push(...parseBusyIntervals(result.calendars?.primary?.busy));
     if (busy.length > 1000) throw new Error('This calendar has too many busy times to import at once.');
   }
-  const events = includeDetails ? await fetchEventDetails(uid, accessToken, start, end) : null;
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'calendarImports', uid), {
+  const rawEvents = includeEvents ? await fetchGoogleEvents(uid, accessToken, start, end) : null;
+
+  const snapshotFields = {
     rangeStart: Timestamp.fromDate(start),
     rangeEnd: Timestamp.fromDate(end),
-    busy,
     lastUpdated: serverTimestamp(),
-  });
+  };
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'calendarImports', uid), { ...snapshotFields, busy });
+
+  const ownEventsRef = doc(db, 'calendarEventImports', uid);
+  if (rawEvents) batch.set(ownEventsRef, { ...snapshotFields, events: parseGoogleEvents(rawEvents) });
+  else batch.delete(ownEventsRef);
+
   const detailsRef = doc(db, 'calendarDetails', uid);
-  if (events) {
-    batch.set(detailsRef, {
-      rangeStart: Timestamp.fromDate(start),
-      rangeEnd: Timestamp.fromDate(end),
-      events,
-      lastUpdated: serverTimestamp(),
-    });
-  } else {
-    batch.delete(detailsRef);
-  }
+  if (rawEvents && shareDetails) batch.set(detailsRef, { ...snapshotFields, events: parseCalendarEvents(rawEvents) });
+  else batch.delete(detailsRef);
+
   await batch.commit();
 }
 
@@ -145,6 +154,25 @@ export async function getGoogleCalendarSnapshot(uid: string, source: 'default' |
     busy,
     lastUpdated: data.lastUpdated instanceof Timestamp ? data.lastUpdated.toDate() : null,
   };
+}
+
+// The signed-in user's own imported events, for their month calendar. Owner-only in the rules.
+export async function getImportedGoogleEvents(uid: string) {
+  const snapshot = await getDoc(doc(db, 'calendarEventImports', uid));
+  if (!snapshot.exists()) return [];
+
+  const { events } = snapshot.data();
+  if (!Array.isArray(events)) throw new Error('The saved Google Calendar events are invalid. Refresh the import in Settings.');
+
+  return events.flatMap((value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+
+    const { id, title, startDate, endDateExclusive, startDateTime, endDateTimeExclusive } = value as Record<string, unknown>;
+    // Reuse the import validators for the normalized fields stored in Firestore.
+    const event = parseGoogleAllDayEvent({ id, summary: title, start: { date: startDate }, end: { date: endDateExclusive } })
+      ?? parseGoogleTimedEvent({ id, summary: title, start: { dateTime: startDateTime }, end: { dateTime: endDateTimeExclusive } });
+    return event ? [event] : [];
+  });
 }
 
 // Event details another member may see. Always read from the server: the Firestore rules deny the
@@ -196,6 +224,7 @@ export async function disconnectGoogleCalendar(uid: string): Promise<void> {
   clearGoogleCalendarToken(uid);
   const batch = writeBatch(db);
   batch.delete(doc(db, 'calendarImports', uid));
+  batch.delete(doc(db, 'calendarEventImports', uid));
   batch.delete(doc(db, 'calendarDetails', uid));
   batch.delete(doc(db, 'calendarSharing', uid));
   await batch.commit();

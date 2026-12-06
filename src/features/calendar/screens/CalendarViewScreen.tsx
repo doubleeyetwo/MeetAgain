@@ -1,19 +1,86 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useMemo, useState } from 'react';
+import { collection, onSnapshot, query, Timestamp, where } from 'firebase/firestore';
+import { db } from '@/config/firebase';
+import { PanResponder, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from '@react-navigation/native';
-import { colors, spacing, text } from '@/theme';
-import { Dropdown, type DropdownOption } from '@/components/Dropdown';
-import { mergeBusyIntervals, type MemberBusyBlock } from '@/features/calendar/calendarPrivacy';
-import { BusyInterval, getGoogleCalendarSnapshot } from '@/features/calendar/googleCalendar';
-import { loadMemberCalendar, type MemberCalendar, type MemberCalendarStatus } from '@/features/calendar/groupCalendar';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
+import { colors, gradientDirection, gradients, spacing, text } from '@/theme';
 import { useAuth } from '@/features/auth/AuthContext';
-import { friendDisplayName } from '@/features/messages/FriendDisplay';
-import { type Group, watchGroups } from '@/features/messages/groups';
-import { useAcceptedMessageFriends } from '@/features/messages/useAcceptedMessageFriends';
+import { getImportedGoogleEvents } from '@/features/calendar/googleCalendar';
+import { LogoMark } from '@/components/Logo';
+import type { MeetEvent } from '@/types/models';
+import type { CalendarStackParamList } from '@/navigation/types';
 
-const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-const ONLY_ME = 'me';
+const eventLaneHeight = 18;
+const eventLaneGap = 5;
+const dayLineHeight = 18;
+const dayCellInset = 3;
+const dayCellRadius = 6;
+const overflowLineHeight = 14;
+const compactLaneHeight = 13;
+const compactCalendar = { maxEventLanes: 2, laneHeight: compactLaneHeight, overflowHeight: compactLaneHeight, laneGap: 4, dayHeight: 12, inset: 6, verticalInset: 1 };
+const regularCalendar = { maxEventLanes: 4, laneHeight: eventLaneHeight, overflowHeight: overflowLineHeight, laneGap: eventLaneGap, dayHeight: dayLineHeight, inset: dayCellInset, verticalInset: spacing.xs };
+
+const eventColors = [
+  // For event colors to be displayed on the page (uses event ID so that its consistent across refreshes and things)
+  '#ff6b6b', // red
+  '#ffa94d', // orange
+  '#ffd43b', // yellow
+  '#51cf66', // green
+  '#74c0fc', // blue
+  '#b197fc', // purple
+];
+
+type GridEvent = {
+  id: string;
+  title: string;
+  start: Date;
+  end: Date;
+  color: string;
+  source: 'google' | 'meetagain';
+};
+type ImportedEvent = Awaited<ReturnType<typeof getImportedGoogleEvents>>[number];
+
+function getWeekEventLanes(week: Date[], events: GridEvent[]) {
+  const segments = events.flatMap((event) => {
+    const startColumn = week.findIndex((date) => date >= event.start && date <= event.end);
+    if (startColumn === -1) return [];
+
+    const span = week.filter((date) => date >= event.start && date <= event.end).length;
+    return [{ ...event, startColumn, span }];
+  }).sort((a, b) => a.startColumn - b.startColumn);
+
+
+  const laneEnds: number[] = [];
+  return segments.map((segment) => {
+    // Sorted segments can reuse a lane once its previous bar has ended.
+    const openLane = laneEnds.findIndex((end) => end <= segment.startColumn);
+    const lane = openLane === -1 ? laneEnds.length : openLane;
+    laneEnds[lane] = segment.startColumn + segment.span;
+    return { ...segment, lane };
+  });
+}
+
+function getAvailableEventHeight(weekHeight: number, fontScale: number, metrics: typeof compactCalendar) {
+  // Leave room in every week for the date and overflow label before allocating event lanes.
+  return Math.floor(weekHeight) - (metrics.dayHeight + metrics.overflowHeight) * fontScale - 2 * metrics.verticalInset;
+}
+
+function getVisibleLaneCount(weekHeight: number, fontScale: number, metrics: typeof compactCalendar) {
+  const availableHeight = getAvailableEventHeight(weekHeight, fontScale, metrics);
+  const laneHeight = metrics.laneHeight * fontScale + metrics.laneGap;
+  return Math.max(0, Math.min(metrics.maxEventLanes, Math.floor((availableHeight + metrics.laneGap) / laneHeight)));
+}
+
+function countHiddenEvents(week: Date[], segments: ReturnType<typeof getWeekEventLanes>, visibleLaneCount: number) {
+  const hiddenSegments = segments.filter((segment) => segment.lane >= visibleLaneCount);
+  return week.map((_, column) => hiddenSegments.filter(({ startColumn, span }) => (
+    column >= startColumn && column < startColumn + span
+  )).length);
+}
 
 function offsetDate(date: Date, days: number) {
   const result = new Date(date);
@@ -21,315 +88,376 @@ function offsetDate(date: Date, days: number) {
   return result;
 }
 
+function getAllDayGridDates(startDate: string, endDateExclusive: string) {
+  const start = new Date(`${startDate}T00:00:00`);
+  const endAtMidnight = new Date(`${endDateExclusive}T00:00:00`);
+
+  const end = offsetDate(endAtMidnight, -1);
+
+  return { start, end };
+}
+
+function getTimedGridDates(startDateTime: string, endDateTimeExclusive: string) {
+  const startMoment = new Date(startDateTime);
+  const lastOccupiedMoment = new Date(Date.parse(endDateTimeExclusive) - 1);
+
+  const start = new Date(
+    startMoment.getFullYear(),
+    startMoment.getMonth(),
+    startMoment.getDate(),
+  );
+
+  const end = new Date(
+    lastOccupiedMoment.getFullYear(),
+    lastOccupiedMoment.getMonth(),
+    lastOccupiedMoment.getDate(),
+  );
+
+  return { start, end };
+}
+
 function formatDateInput(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
-function formatTime(iso: string) {
-  return new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-}
+function getEventColor(id: string): string {
+  let hash = 0;
 
-function formatRange(start: number, end: number) {
-  return `${formatTime(new Date(start).toISOString())} – ${formatTime(new Date(end).toISOString())}`;
-}
-
-function localMidnight(date: string) {
-  return new Date(`${date}T00:00:00`);
-}
-
-function isValidInputDate(value: string) {
-  return DATE_PATTERN.test(value) && Number.isFinite(localMidnight(value).getTime()) && formatDateInput(localMidnight(value)) === value;
-}
-
-function buildTimeline(start: Date, end: Date, busy: BusyInterval[]) {
-  const merged = mergeBusyIntervals(busy, start.getTime(), end.getTime());
-  const timeline: { kind: 'busy' | 'free'; start: number; end: number }[] = [];
-  let cursor = start.getTime();
-  for (const block of merged) {
-    if (cursor < block.start) timeline.push({ kind: 'free', start: cursor, end: block.start });
-    timeline.push({ kind: 'busy', ...block });
-    cursor = Math.max(cursor, block.end);
+  for (let index = 0; index < id.length; index += 1) {
+    const characterCode = id.charCodeAt(index);
+    hash = (hash * 31 + characterCode) >>> 0;
   }
-  if (cursor < end.getTime()) timeline.push({ kind: 'free', start: cursor, end: end.getTime() });
-  return timeline;
+
+  return eventColors[hash % eventColors.length];
 }
 
-type AvailabilityResult = {
-  startDate: string;
-  endDate: string;
-  // Null when the viewer's own calendar is missing or does not cover the dates; ownNote says why.
-  busy: BusyInterval[] | null;
-  ownNote: string;
-  // Null when only the viewer's own calendar was requested.
-  members: { title: string; calendars: MemberCalendar[] } | null;
-};
+function getDeepEventColor(color: string, brightness = 0.75, channelCurve = 1.6): string {
+  const channels = [1, 3, 5].map((index) => {
+    const channel = Number.parseInt(color.slice(index, index + 2), 16) / 255;
+    // Darken weaker channels more to keep the gradient start saturated.
+    return Math.round(channel ** channelCurve * brightness * 255).toString(16).padStart(2, '0');
+  });
+  return `#${channels.join('')}`;
+}
 
-const STATUS_TEXT: Record<MemberCalendarStatus, string> = {
-  details: 'Sharing event details',
-  'busy-only': 'Busy/free only',
-  'not-shared': 'Calendar not shared with you',
-  'out-of-range': 'Saved calendar does not cover these dates',
-};
+function getEventLeadColors(color: string) {
+  const deepColor = getDeepEventColor(color, 0.62, 2.6);
+  return [deepColor, `${deepColor}00`] as const;
+}
+
+function toGridEvent(event: ImportedEvent): GridEvent {
+  const dates = 'startDate' in event
+    ? getAllDayGridDates(event.startDate, event.endDateExclusive)
+    : getTimedGridDates(event.startDateTime, event.endDateTimeExclusive);
+  return { id: event.id, title: event.title, ...dates, color: getEventColor(event.id), source: 'google' };
+}
+
+function toMeetAgainGridEvent(event: MeetEvent): GridEvent {
+  const id = `meetagain:${event.id}`;
+
+  const startDateTime = event.startAt.toDate().toISOString();
+  const endDateTime = event.endAt.toDate().toISOString();
+  const dates = getTimedGridDates(startDateTime, endDateTime);
+  return { id, title: event.title, ...dates, color: getEventColor(event.id), source: 'meetagain' };
+}
 
 export function CalendarViewScreen() {
+  const navigation = useNavigation<NativeStackNavigationProp<CalendarStackParamList, 'CalendarHome'>>();
   const { user } = useAuth();
+  const uid = user?.uid;
+  const [imported, setImported] = useState<{ uid: string; events: GridEvent[]; failed: boolean } | null>(null);
+  const [meetAgain, setMeetAgain] = useState<{
+    uid: string;
+    events: GridEvent[];
+    failed: boolean;
+  } | null>(null);
+  useFocusEffect(useCallback(() => {
+    if (!uid) return;
+    let active = true;
+
+    // Refresh after returning from Settings. Ignore reads that finish after blur or sign-out.
+    void getImportedGoogleEvents(uid).then((events) => {
+      if (active) setImported({ uid, events: events.map(toGridEvent), failed: false });
+    }).catch(() => {
+      if (active) setImported({ uid, events: [], failed: true });
+    });
+
+    return () => { active = false; };
+  }, [uid]));
+
+  useFocusEffect(useCallback(() => {
+    if (!uid) return;
+
+    const eventsQuery = query(
+      collection(db, 'events'),
+      where('participantIds', 'array-contains', uid),
+    );
+
+    const unsubscribe = onSnapshot(
+      eventsQuery,
+      (snapshot) => {
+        const events = snapshot.docs.flatMap((eventDoc) => {
+          const data = eventDoc.data() as Omit<MeetEvent, 'id'>;
+          if (!(data.startAt instanceof Timestamp) || !(data.endAt instanceof Timestamp)) {
+            return [];
+          }
+
+          const startMs = data.startAt.toMillis();
+          const endMs = data.endAt.toMillis();
+
+          if (endMs < startMs || endMs === startMs) {
+            return [];
+          }
+
+          if (data.status === 'cancelled' || data.rsvps?.[uid] === 'no') {
+            return [];
+          }
+
+          return [toMeetAgainGridEvent({ ...data, id: eventDoc.id })];
+        });
+
+        setMeetAgain({ uid, events, failed: false });
+      },
+      () => setMeetAgain({ uid, events: [], failed: true }),
+    );
+
+    return unsubscribe;
+  }, [uid]));
+
+  const currentImport = imported?.uid === uid ? imported : null;
+  const currentMeetAgain = meetAgain?.uid === uid ? meetAgain : null;
+  const googleEvents = currentImport?.events ?? [];
+  const meetAgainEvents = currentMeetAgain?.events ?? [];
+
+  const events: GridEvent[] = [
+    ...googleEvents,
+    ...meetAgainEvents,
+  ];
+  const { top } = useSafeAreaInsets();
+  const { fontScale, width } = useWindowDimensions();
+  const compact = width <= 480;
+  const metrics = compact ? compactCalendar : regularCalendar;
+  const [gridHeight, setGridHeight] = useState(0);
   const today = formatDateInput(new Date());
-  const [startDate, setStartDate] = useState(today);
-  const [endDate, setEndDate] = useState(formatDateInput(offsetDate(new Date(), 6)));
-  const [imported, setImported] = useState<boolean | null>(null);
-  const [availability, setAvailability] = useState<AvailabilityResult | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [selection, setSelection] = useState(ONLY_ME);
-  const [groups, setGroups] = useState<Group[]>([]);
-  const { friends } = useAcceptedMessageFriends();
-  const loadingRef = useRef(false);
-  const availabilityRequest = useRef(0);
-
-  useEffect(() => {
-    setGroups([]);
-    if (!user) return;
-    // Without groups the picker still offers "Just me" and friends.
-    return watchGroups(user.uid, (next) => setGroups(next.filter((group) => !group.deleting)), () => setGroups([]));
-  }, [user?.uid]);
-
-  const options = useMemo(() => {
-    const result: DropdownOption<string>[] = [{ label: 'Just me', value: ONLY_ME }];
-    const sortedGroups = [...groups].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-    for (const group of sortedGroups) result.push({ label: `Group: ${group.name || 'Unnamed group'}`, value: `group:${group.id}` });
-    const sortedFriends = [...friends].sort((a, b) => friendDisplayName(a).localeCompare(friendDisplayName(b)));
-    for (const friend of sortedFriends) result.push({ label: `Friend: ${friendDisplayName(friend)}`, value: `friend:${friend.uid}` });
-    return result;
-  }, [groups, friends]);
-  // A group the viewer left or a removed friend falls back to "Just me".
-  const selectedOption = options.find((option) => option.value === selection) ?? options[0];
-
-  const resetResults = () => {
-    availabilityRequest.current += 1;
-    setAvailability(null);
-  };
-  const updateStartDate = (value: string) => {
-    resetResults();
-    setStartDate(value);
-  };
-  const updateEndDate = (value: string) => {
-    resetResults();
-    setEndDate(value);
-  };
-  const updateSelection = (value: string) => {
-    resetResults();
-    setError('');
-    setSelection(value);
-  };
-
-  const refreshConnection = useCallback(async () => {
-    try {
-      const snapshot = user ? await getGoogleCalendarSnapshot(user.uid) : null;
-      setImported(snapshot !== null);
-      if (!snapshot) setAvailability(null);
-      setError('');
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not check Google Calendar status.');
-    }
-  }, [user]);
-
-  useFocusEffect(useCallback(() => { void refreshConnection(); }, [refreshConnection]));
-
-  const loadAvailability = async () => {
-    if (loadingRef.current) return;
-    setError('');
-    setAvailability(null);
-    if (!user) {
-      setError('Sign in to check availability.');
-      return;
-    }
-    const value = selectedOption.value;
-    const group = value.startsWith('group:') ? groups.find((item) => `group:${item.id}` === value) : undefined;
-    const friendUid = value.startsWith('friend:') ? value.slice('friend:'.length) : null;
-    const memberIds = group ? group.memberIds.filter((uid) => uid !== user.uid) : friendUid ? [friendUid] : [];
-    const viewingOthers = value !== ONLY_ME;
-    if (!viewingOthers && imported !== true) {
-      setError(imported === false ? 'Import Google Calendar from Settings to check availability.' : 'Check your saved calendar snapshot and try again.');
-      return;
-    }
-    if (!isValidInputDate(startDate) || !isValidInputDate(endDate)) {
-      setError('Enter dates in YYYY-MM-DD format.');
-      return;
-    }
-    const start = localMidnight(startDate);
-    const endExclusive = offsetDate(localMidnight(endDate), 1);
-    const startDay = Date.UTC(start.getFullYear(), start.getMonth(), start.getDate());
-    const endDay = Date.UTC(localMidnight(endDate).getFullYear(), localMidnight(endDate).getMonth(), localMidnight(endDate).getDate());
-    const dayCount = (endDay - startDay) / (24 * 60 * 60 * 1000) + 1;
-    if (!Number.isFinite(start.getTime()) || !Number.isFinite(endExclusive.getTime()) || dayCount <= 0) {
-      setError('Choose an end date after the start date.');
-      return;
-    }
-    const fallbackNames = new Map(friends.map((friend) => [friend.uid, friendDisplayName(friend)]));
-    loadingRef.current = true;
-    const requestId = ++availabilityRequest.current;
-    setLoading(true);
-    try {
-      const [ownSnapshot, memberCalendars] = await Promise.all([
-        imported === true ? getGoogleCalendarSnapshot(user.uid) : Promise.resolve(null),
-        Promise.all(memberIds.map((uid) => loadMemberCalendar(uid, start, endExclusive, fallbackNames.get(uid)))),
-      ]);
-      let busy: BusyInterval[] | null = null;
-      let ownNote = '';
-      if (!ownSnapshot) {
-        ownNote = 'Import Google Calendar from Settings to check availability.';
-        if (imported === true) setImported(false);
-      } else if (start < ownSnapshot.rangeStart || endExclusive > ownSnapshot.rangeEnd) {
-        ownNote = 'Choose dates within the saved snapshot, then import again from Settings to refresh it.';
-      } else {
-        busy = ownSnapshot.busy;
+  const [visibleMonth, setVisibleMonth] = useState(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
+  const shiftMonth = useCallback((direction: -1 | 1) => {
+    setVisibleMonth((currentMonth) => new Date(
+      currentMonth.getFullYear(),
+      currentMonth.getMonth() + direction,
+      1,
+    ));
+  }, []);
+  const swipeResponder = useMemo(() => PanResponder.create({
+    // Wait for horizontal intent so taps on the navigation arrows still work.
+    onMoveShouldSetPanResponder: (_, { dx, dy, numberActiveTouches }) => (
+      numberActiveTouches === 1 && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.3
+    ),
+    onPanResponderRelease: (_, { dx, dy }) => {
+      if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+        shiftMonth(dx < 0 ? 1 : -1);
       }
-      // Viewing only yourself keeps the original behavior: a missing or short snapshot is an error.
-      if (!viewingOthers && !busy) throw new Error(ownNote);
-      if (availabilityRequest.current !== requestId) return;
-      setAvailability({
-        startDate,
-        endDate,
-        busy,
-        ownNote,
-        members: viewingOthers ? { title: selectedOption.label.replace(/^(Group|Friend): /, ''), calendars: memberCalendars } : null,
-      });
-    } catch (failure) {
-      if (availabilityRequest.current === requestId) setError(failure instanceof Error ? failure.message : 'Could not load availability.');
-    } finally {
-      loadingRef.current = false;
-      setLoading(false);
-    }
-  };
-
-  const start = availability ? localMidnight(availability.startDate) : new Date(NaN);
-  const end = availability ? offsetDate(localMidnight(availability.endDate), 1) : new Date(NaN);
-  const timeline = availability?.busy && Number.isFinite(start.getTime()) && Number.isFinite(end.getTime())
-    ? buildTimeline(start, end, availability.busy)
-    : [];
-
+    },
+  }), [shiftMonth]);
+  const leadingDays = (visibleMonth.getDay() + 6) % 7; // Calendar day offset
+  const firstVisibleDay = offsetDate(visibleMonth, -leadingDays);
+  // Keep the grid height consistent across months.
+  const weeks = Array.from({ length: 6 }, (_, weekIndex) => {
+    return Array.from({ length: 7 }, (_, dayIndex) => {
+      const dayOffset = weekIndex * 7 + dayIndex;
+      return offsetDate(firstVisibleDay, dayOffset);
+    });
+  });
+  const weekHeight = gridHeight / weeks.length;
+  const visibleLaneCount = getVisibleLaneCount(weekHeight, fontScale, metrics);
+  const eventHeight = getAvailableEventHeight(weekHeight, fontScale, metrics);
+  const laneGap = compact && visibleLaneCount > 0
+    ? Math.max(0, (eventHeight - visibleLaneCount * metrics.laneHeight * fontScale) / visibleLaneCount)
+    : metrics.laneGap;
+  const visibleEventLanes = Array.from({ length: visibleLaneCount }, (_, lane) => lane);
   return (
-    <ScrollView contentContainerStyle={styles.container}>
-      <Text style={styles.title}>Calendar</Text>
-      <Text style={styles.description}>Check busy and free time for you, a friend, or a group from saved Google Calendar snapshots.</Text>
-      <View style={styles.card}>
-        <Text style={styles.label}>Show calendars for</Text>
-        <Dropdown
-          accessibilityLabel="Show calendars for"
-          displayText={selectedOption.label}
-          options={options}
-          value={selectedOption.value}
-          onChange={updateSelection}
-        />
-        <Text style={styles.label}>Start date</Text>
-        <TextInput value={startDate} onChangeText={updateStartDate} placeholder="YYYY-MM-DD" placeholderTextColor={colors.white} style={styles.input} accessibilityLabel="Start date" />
-        <Text style={styles.label}>End date</Text>
-        <TextInput value={endDate} onChangeText={updateEndDate} placeholder="YYYY-MM-DD" placeholderTextColor={colors.white} style={styles.input} accessibilityLabel="End date" />
-        <Pressable accessibilityRole="button" onPress={loadAvailability} disabled={loading} style={({ pressed }) => [styles.button, pressed && styles.pressed, loading && styles.disabled]}>
-          {loading ? <ActivityIndicator color={colors.white} /> : <Text style={styles.buttonText}>Check availability</Text>}
+    <View style={[styles.container, compact && styles.compactContainer, { paddingTop: top + spacing.lg }]} {...swipeResponder.panHandlers}>
+      <View style={[styles.monthRow, compact && styles.compactMonthRow]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Previous month"
+          style={compact ? styles.monthArrow : undefined}
+          hitSlop={6}
+          onPress={() => shiftMonth(-1)}
+        >
+          <Text style={{ color: colors.white }}>‹</Text>
+        </Pressable>
+
+        <Text style={[styles.title, compact && styles.compactTitle]}>
+          {visibleMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
+        </Text>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Next month"
+          style={compact ? styles.monthArrow : undefined}
+          hitSlop={6}
+          onPress={() => shiftMonth(1)}
+        >
+          <Text style={{ color: colors.white }}>›</Text>
         </Pressable>
       </View>
-      {imported === false ? <Text style={styles.hint}>Import Google Calendar from Settings first.</Text> : null}
-      {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-      {availability !== null ? (
-        <View style={styles.results}>
-          <Text style={styles.resultsTitle}>{availability.members ? 'Your availability' : 'Availability'}</Text>
-          {!availability.busy ? <Text style={styles.hint}>{availability.ownNote}</Text>
-            : timeline.length ? timeline.map((interval, index) => (
-              <View key={`${interval.start}-${interval.end}-${index}`} style={[styles.interval, interval.kind === 'busy' ? styles.busyInterval : styles.freeInterval]}>
-                <Text style={styles.intervalLabel}>{interval.kind === 'busy' ? 'Busy' : 'Free'}</Text>
-                <Text style={styles.intervalTime}>{formatRange(interval.start, interval.end)}</Text>
+      <View style={styles.actionRow}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Group availability: compare busy and free times with a friend or group"
+          hitSlop={6}
+          onPress={() => navigation.navigate('GroupAvailability')}
+          style={({ pressed }) => [styles.actionButton, pressed && { opacity: 0.8 }]}
+        >
+          <Ionicons name="people-outline" size={14} color={colors.white} />
+          <Text style={styles.actionText}>Group availability</Text>
+        </Pressable>
+      </View>
+      <View style={styles.weekdayRow}>
+        {['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((label) => (
+          <View key={label} style={{ flex: 1 }}>
+            <Text style={[styles.weekdayLabel, compact && styles.compactWeekdayLabel]}>{label}</Text>
+          </View>
+        ))}
+      </View>
+      {currentImport?.failed && (
+        <Text accessibilityRole="alert" style={styles.overflowText}>Couldn’t load Google Calendar events.</Text>
+      )}
+      <View style={styles.calendarGrid} onLayout={({ nativeEvent }) => setGridHeight(nativeEvent.layout.height)}>
+        {weeks.map((week) => {
+          const segments = getWeekEventLanes(week, events);
+          const hiddenCounts = countHiddenEvents(week, segments, visibleLaneCount);
+
+          return (
+            <View key={formatDateInput(week[0])} style={[styles.calendarWeek, { paddingBottom: metrics.verticalInset }]}>
+              <View style={{ flexDirection: 'row' }}>
+                {week.map((date) => {
+                  const dateKey = formatDateInput(date);
+                  const isToday = dateKey === today;
+                  const isInVisibleMonth = date.getMonth() === visibleMonth.getMonth();
+
+                  return (
+                    <View
+                      key={dateKey}
+                      style={[styles.dayCell, {
+                        marginHorizontal: metrics.inset,
+                        opacity: isInVisibleMonth ? 1 : 0.4,
+                        backgroundColor: isToday || (compact && !isInVisibleMonth) ? 'transparent' : colors.cardLighter,
+                      }]}
+                    >
+                      {isToday && (
+                        <LinearGradient
+                          colors={gradients.purpleAccent}
+                          {...gradientDirection.horizontal}
+                          pointerEvents="none"
+                          style={styles.todayHighlight}
+                        />
+                      )}
+                      <Text style={[styles.dayNumber, compact && styles.compactDayNumber]}>{date.getDate()}</Text>
+                    </View>
+                  );
+                })}
               </View>
-            )) : <Text style={styles.hint}>No busy intervals were found; this date range is free on your primary calendar.</Text>}
-        </View>
-      ) : null}
-      {availability?.members ? (
-        <View style={styles.results}>
-          <Text style={styles.resultsTitle}>{availability.members.title}</Text>
-          {availability.members.calendars.length
-            ? availability.members.calendars.map((member) => <MemberCalendarCard key={member.uid} member={member} />)
-            : <Text style={styles.hint}>No other members to show.</Text>}
-        </View>
-      ) : null}
-    </ScrollView>
-  );
-}
-
-function MemberCalendarCard({ member }: { member: MemberCalendar }) {
-  const readable = member.status === 'details' || member.status === 'busy-only';
-  return (
-    <View style={styles.memberCard}>
-      <View style={styles.memberHeader}>
-        <Text style={styles.memberName} numberOfLines={1}>{member.name}</Text>
-        <Text style={styles.memberStatus}>{STATUS_TEXT[member.status]}</Text>
-      </View>
-      {!readable ? null
-        : member.blocks.length ? member.blocks.map((block) => <MemberBlock key={`${block.start}-${block.end}`} block={block} />)
-        : <Text style={styles.memberFree}>Free for this whole date range.</Text>}
-    </View>
-  );
-}
-
-// A block without events is a private member's busy time: no title, location, or attendees.
-function MemberBlock({ block }: { block: MemberBusyBlock }) {
-  if (!block.events.length) {
-    return (
-      <View style={[styles.interval, styles.busyInterval]}>
-        <Text style={styles.intervalLabel}>Busy</Text>
-        <Text style={styles.intervalTime}>{formatRange(block.start, block.end)}</Text>
-      </View>
-    );
-  }
-  return (
-    <View style={[styles.interval, styles.busyInterval]}>
-      {block.events.map((event, index) => (
-        <View key={`${event.start}-${index}`} style={index > 0 ? styles.eventDivider : undefined}>
-          <Text style={styles.intervalLabel}>{event.title}</Text>
-          <Text style={styles.intervalTime}>{formatRange(event.start, event.end)}</Text>
-          {event.location ? (
-            <View style={styles.eventMetaRow}>
-              <Ionicons name="location-outline" size={13} color={colors.white} />
-              <Text style={styles.eventMeta}>{event.location}</Text>
+              <View style={{ marginTop: metrics.verticalInset, gap: laneGap }}>
+                {visibleEventLanes.map((lane) => (
+                  <View key={lane} style={{ height: metrics.laneHeight * fontScale }}>
+                    {segments.filter((segment) => segment.lane === lane).map((segment) => (
+                      <View
+                        key={segment.id}
+                        style={[styles.eventBarSlot, {
+                          paddingHorizontal: metrics.inset,
+                          left: `${segment.startColumn * 100 / 7}%`,
+                          width: `${segment.span * 100 / 7}%`,
+                        }]}
+                      >
+                        <View style={[styles.eventBar, { backgroundColor: segment.color }]}>
+                          <LinearGradient
+                            colors={[getDeepEventColor(segment.color), segment.color]}
+                            locations={[0.15, 1]}
+                            start={{ x: 0, y: 0.5 }}
+                            end={{ x: 1, y: 0.5 }}
+                            pointerEvents="none"
+                            style={styles.eventFade}
+                          />
+                          <LinearGradient
+                            colors={getEventLeadColors(segment.color)}
+                            locations={[0.66, 1]}
+                            {...gradientDirection.horizontal}
+                            pointerEvents="none"
+                            style={styles.eventLeadFade}
+                          />
+                          {segment.source === 'meetagain' && (
+                            <View style={styles.eventLogo}>
+                            <LogoMark size={compact ? 8 : 10} />
+                            </View>
+                          )}
+                          <Text
+                            accessibilityLabel={`${segment.title}, ${segment.source === 'meetagain' ? 'MeetAgain' : 'Google Calendar'}`}
+                            numberOfLines={1}
+                            style={[styles.eventTitle, compact && styles.compactEventTitle]}
+                          >
+                            {segment.title}
+                          </Text>
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                ))}
+              </View>
+              <View style={[styles.overflowRow, {
+                height: metrics.overflowHeight * fontScale,
+                marginTop: compact && visibleLaneCount > 0 ? laneGap : 0,
+              }]}>
+                {hiddenCounts.map((count, column) => (
+                  <View key={formatDateInput(week[column])} style={styles.overflowCell}>
+                    {count > 0 && (
+                      <Text numberOfLines={1} style={[styles.overflowText, compact && styles.compactOverflowText]}>
+                        +{count} more
+                      </Text>
+                    )}
+                  </View>
+                ))}
+              </View>
             </View>
-          ) : null}
-          {event.attendees?.length ? (
-            <View style={styles.eventMetaRow}>
-              <Ionicons name="people-outline" size={13} color={colors.white} />
-              <Text style={styles.eventMeta}>{event.attendees.join(', ')}</Text>
-            </View>
-          ) : null}
-        </View>
-      ))}
+          );
+        })}
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flexGrow: 1, backgroundColor: colors.bg, padding: spacing.lg },
+  monthRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  compactMonthRow: { marginBottom: spacing.md },
+  monthArrow: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.cardDarker },
+  weekdayRow: { flexDirection: 'row', width: '100%', marginBottom: spacing.sm },
+  weekdayLabel: { color: colors.white, textAlign: 'center' },
+  compactWeekdayLabel: { fontSize: 12 },
+  calendarGrid: { flex: 1, minHeight: 0 },
+  calendarWeek: { flex: 1, minHeight: 0, width: '100%', overflow: 'hidden' },
+  eventBarSlot: { position: 'absolute' },
+  eventBar: { flexDirection: 'row', alignItems: 'center', gap: 3, borderRadius: dayCellRadius, paddingHorizontal: spacing.xs, overflow: 'hidden' },
+  dayCell: { flex: 1, borderRadius: dayCellRadius, overflow: 'hidden' },
+  todayHighlight: { ...StyleSheet.absoluteFill },
+  dayNumber: { color: colors.white, textAlign: 'center', lineHeight: dayLineHeight, includeFontPadding: false },
+  compactDayNumber: { fontSize: 11, lineHeight: compactCalendar.dayHeight },
+  eventFade: { position: 'absolute', left: 0, top: 0, bottom: 0, width: '50%' },
+  eventLeadFade: { position: 'absolute', left: 0, top: 0, bottom: 0, width: '15%' },
+  eventLogo: { padding: 2 },
+  eventTitle: { color: colors.white, flexShrink: 1, minWidth: 0, lineHeight: eventLaneHeight, includeFontPadding: false },
+  compactEventTitle: { fontSize: 10, lineHeight: compactCalendar.laneHeight },
+  overflowRow: { flexDirection: 'row', alignItems: 'center' },
+  overflowCell: { flex: 1, minWidth: 0 },
+  overflowText: { color: colors.white, fontSize: 11, lineHeight: overflowLineHeight, textAlign: 'center', includeFontPadding: false },
+  compactOverflowText: { fontSize: 10, lineHeight: compactLaneHeight },
+  container: { flex: 1, backgroundColor: colors.bg, padding: spacing.lg },
+  compactContainer: { paddingHorizontal: 14, paddingBottom: spacing.md },
   title: { ...text.title, color: colors.white, marginBottom: spacing.xs },
-  description: { ...text.body, color: colors.white, opacity: 0.75, marginBottom: spacing.lg },
-  card: { backgroundColor: colors.cardDarker, borderRadius: 14, padding: spacing.md, gap: spacing.sm },
-  label: { ...text.body, color: colors.white, fontSize: 14 },
-  input: { ...text.body, color: colors.white, borderColor: '#657080', borderWidth: 1, borderRadius: 8, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
-  button: { alignItems: 'center', backgroundColor: colors.linkAccent, borderRadius: 24, padding: spacing.sm, marginTop: spacing.sm },
-  buttonText: { ...text.body, color: colors.white, fontWeight: '600' },
-  pressed: { opacity: 0.8 },
-  disabled: { opacity: 0.6 },
-  hint: { ...text.body, color: colors.white, opacity: 0.72, marginTop: spacing.md },
-  error: { ...text.body, color: '#ff9aa8', marginTop: spacing.md },
-  results: { marginTop: spacing.lg, gap: spacing.sm },
-  resultsTitle: { ...text.body, color: colors.white, fontSize: 18, fontWeight: '600', marginBottom: spacing.xs },
-  interval: { borderRadius: 10, padding: spacing.sm, gap: 2 },
-  busyInterval: { backgroundColor: '#73414d' },
-  freeInterval: { backgroundColor: '#285b50' },
-  intervalLabel: { ...text.body, color: colors.white, fontWeight: '700' },
-  intervalTime: { ...text.body, color: colors.white, fontSize: 13 },
-  memberCard: { backgroundColor: colors.cardDarker, borderRadius: 14, padding: spacing.sm, gap: spacing.xs },
-  memberHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
-  memberName: { ...text.body, color: colors.white, fontSize: 16, fontWeight: '600', flexShrink: 1 },
-  memberStatus: { ...text.body, color: colors.white, opacity: 0.72, fontSize: 12 },
-  memberFree: { ...text.body, color: colors.white, opacity: 0.72, fontSize: 13 },
-  eventDivider: { marginTop: spacing.xs, paddingTop: spacing.xs, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.white },
-  eventMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  eventMeta: { ...text.body, color: colors.white, fontSize: 12, opacity: 0.85, flexShrink: 1 },
+  compactTitle: { ...text.header, marginBottom: 0 },
+  actionRow: { flexDirection: 'row', justifyContent: 'flex-end', marginBottom: spacing.sm },
+  actionButton: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: colors.cardDarker, borderRadius: 14, paddingHorizontal: spacing.sm, paddingVertical: 4 },
+  actionText: { color: colors.white, fontSize: 12 },
 });

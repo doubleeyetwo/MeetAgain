@@ -1,6 +1,7 @@
 
 import { Pressable, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   BottomTabBarProps,
   createBottomTabNavigator,
@@ -8,8 +9,9 @@ import {
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { getFocusedRouteNameFromRoute } from '@react-navigation/native';
 import { AppStackParamList, MainTabParamList } from './types';
+import { TabBarIcon } from './TabBarIcon';
 
-import { HomeScreen } from '@/features/home/screens/HomeScreen';
+import { HomePager } from '@/features/home/screens/HomePager';
 import { MessagesNavigator } from '@/features/messages/navigation/MessagesNavigator';
 import { EventCreationNavigator } from '@/features/events/navigation/EventCreationNavigator';
 import { CalendarViewScreen } from '@/features/calendar/screens/CalendarViewScreen';
@@ -19,7 +21,7 @@ import { EditEventDetailsScreen } from '@/features/events/screens/CreateEventScr
 import { EditEventLocationScreen } from '@/features/events/screens/PickLocationScreen';
 import { EditEventTimeScreen } from '@/features/events/screens/PickTimeScreen';
 
-import { colors } from '@/theme';
+import { colors, gradientDirection, gradients } from '@/theme';
 
 const Tabs = createBottomTabNavigator<MainTabParamList>();
 const Stack = createNativeStackNavigator<AppStackParamList>();
@@ -28,8 +30,10 @@ function BottomTabBar({
   state,
   navigation,
 }: BottomTabBarProps) {
+  const insets = useSafeAreaInsets();
   const activeTab = state.routes[state.index];
   const activeScreen = getFocusedRouteNameFromRoute(activeTab);
+  const isCreateSelected = activeTab.name === 'CreateEvent';
 
   // Hide the bottom bar inside conversations.
   if (
@@ -40,8 +44,7 @@ function BottomTabBar({
   }
 
   const renderTab = (
-    routeName: keyof MainTabParamList,
-    iconName: keyof typeof Ionicons.glyphMap
+    routeName: Exclude<keyof MainTabParamList, 'CreateEvent'>,
   ) => {
     const route = state.routes.find(
       (item) => item.name === routeName
@@ -58,22 +61,17 @@ function BottomTabBar({
       <Pressable
         key={routeName}
         onPress={() => navigation.navigate(routeName)}
+        accessibilityRole="tab"
+        accessibilityLabel={routeName}
+        accessibilityState={{ selected: isFocused }}
         style={{
           flex: 1,
-          height: 82,
+          height: 60,
           alignItems: 'center',
           justifyContent: 'center',
         }}
       >
-        <Ionicons
-          name={iconName}
-          size={24}
-          color={
-            isFocused
-              ? colors.primaryAccent
-              : colors.white
-          }
-        />
+        <TabBarIcon tab={routeName} selected={isFocused} />
       </Pressable>
     );
   };
@@ -81,60 +79,101 @@ function BottomTabBar({
   return (
     <View
       style={{
-        height: 78,
         backgroundColor: colors.footer,
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingTop: 2,
+        paddingBottom: Math.max(insets.bottom, 8),
       }}
     >
-      {renderTab('Home', 'home-outline')}
-
-      {renderTab('Messages', 'chatbubble-outline')}
-
       <View
         style={{
-          flex: 1,
-          height: 82,
+          height: 60,
+          flexDirection: 'row',
           alignItems: 'center',
         }}
       >
+        {renderTab('Home')}
+
+        {renderTab('Messages')}
+
         <View
           style={{
-            width: 72,
-            height: 72,
-            borderRadius: 36,
-            backgroundColor: colors.footer,
+            flex: 1,
+            height: 60,
             alignItems: 'center',
-            justifyContent: 'center',
-            transform: [{ translateY: -22 }],
           }}
         >
+          <View
+            style={{
+              width: 72,
+              height: 72,
+              borderRadius: 36,
+              backgroundColor: colors.footer,
+              alignItems: 'center',
+              justifyContent: 'center',
+              transform: [{ translateY: -16 }],
+            }}
+          >
           <Pressable
             onPress={() => {
               navigation.navigate('CreateEvent');
             }}
-            style={{
-              width: 55,
-              height: 55,
-              borderRadius: 28,
-              backgroundColor: colors.primaryAccent,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
+            accessibilityRole="tab"
+            accessibilityLabel="CreateEvent"
+            accessibilityState={{ selected: isCreateSelected }}
+            style={
+              isCreateSelected
+                ? {
+                    width: 55,
+                    height: 55,
+                    borderRadius: 28,
+                    backgroundColor: '#feffeb',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    shadowColor: '#ffffff',
+                    shadowOffset: { width: 0, height: 4 },
+                    shadowOpacity: 0.15,
+                    shadowRadius: 6,
+                    elevation: 4,
+                  }
+                : {
+                    width: 55,
+                    height: 55,
+                    borderRadius: 28,
+                    backgroundColor: colors.purpleAccentGradientEnd,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    shadowColor: '#613EEA',
+                    shadowOffset: { width: 0, height: 4 },
+                    shadowOpacity: 0.5,
+                    shadowRadius: 12,
+                    elevation: 8,
+                  }
+            }
           >
-            <Ionicons
-              name="add"
-              size={30}
-              color={colors.white}
-            />
+            {isCreateSelected ? (
+              <TabBarIcon tab="CreateEvent" selected />
+            ) : (
+              <LinearGradient
+                colors={gradients.purpleAccent}
+                {...gradientDirection.horizontal}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  borderRadius: 28,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <TabBarIcon tab="CreateEvent" selected={false} />
+              </LinearGradient>
+            )}
           </Pressable>
         </View>
       </View>
 
-      {renderTab('Calendar', 'calendar-outline')}
+        {renderTab('Calendar')}
 
-      {renderTab('Profile', 'person-outline')}
+        {renderTab('Profile')}
+      </View>
     </View>
   );
 }
@@ -146,13 +185,13 @@ function MainTabs() {
       screenOptions={{
         headerShown: false,
         sceneStyle: {
-          backgroundColor: colors.bg,
+          backgroundColor: colors.bgEnd,
         },
       }}
     >
       <Tabs.Screen
         name="Home"
-        component={HomeScreen}
+        component={HomePager}
       />
 
       <Tabs.Screen
@@ -183,6 +222,7 @@ export function AppNavigator() {
     <Stack.Navigator
       screenOptions={{
         headerShown: false,
+        fullScreenGestureEnabled: false,
         contentStyle: {
           backgroundColor: colors.bg,
         },
@@ -209,6 +249,7 @@ export function AppNavigator() {
       />
 
       <Stack.Screen
+        options={{ gestureEnabled: true, fullScreenGestureEnabled: false }}
         name="EditEventTime"
         component={EditEventTimeScreen}
       />

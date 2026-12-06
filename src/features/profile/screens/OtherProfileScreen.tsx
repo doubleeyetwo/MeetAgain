@@ -253,9 +253,6 @@ export function OtherProfileScreen({ navigation, route }: Props) {
             {profile.username ? <Text style={styles.username}>@{profile.username}</Text> : null}
 
             <View style={styles.stats}>
-              {/* Posts will be connected when the memories query is implemented. */}
-              <Text style={styles.statText}>0 posts</Text>
-              <Text style={styles.statDot}>·</Text>
               <Text style={styles.statText} accessibilityLiveRegion="polite">{friendCount.label}</Text>
               {friendCount.error ? (
                 <Pressable accessibilityRole="button" accessibilityLabel="Retry friend count" onPress={friendCount.retry} hitSlop={8}>
@@ -381,7 +378,6 @@ const styles = StyleSheet.create({
     marginTop: spacing.sm,
   },
   statText: { ...text.body, color: colors.white },
-  statDot: { ...text.body, color: colors.white },
   birthday: { ...text.body, color: colors.white, marginTop: spacing.xs },
   bio: {
     ...text.body,

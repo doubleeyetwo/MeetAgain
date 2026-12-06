@@ -10,6 +10,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '@/config/firebase';
 import { PROFILE_PHOTO_MAX_DATA_URL_LENGTH } from '@/features/auth/profilePhoto';
+import { notifyGroupMessage } from '@/features/notifications/notificationDispatcher';
 
 export const MAX_MESSAGE_LENGTH = 2000;
 
@@ -62,6 +63,12 @@ export async function sendGroupMessage(
     text: trimmedText,
     createdAt: serverTimestamp(),
   });
+
+  void notifyGroupMessage({
+    groupId,
+    senderId,
+    text: trimmedText,
+  }).catch(() => {});
 }
 
 export async function sendGroupPhoto(
@@ -83,6 +90,13 @@ export async function sendGroupPhoto(
     imageDataUrl,
     createdAt: serverTimestamp(),
   });
+
+  void notifyGroupMessage({
+    groupId,
+    senderId,
+    text,
+    hasImage: true,
+  }).catch(() => {});
 }
 
 export function watchGroupMessages(

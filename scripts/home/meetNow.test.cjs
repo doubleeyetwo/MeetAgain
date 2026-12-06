@@ -16,7 +16,7 @@ const {
 // and a friend drops off the Home list the moment their status runs out.
 
 const NOW = new Date('2026-11-15T19:00:00Z');
-const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 
 function at(offsetMs) {
   return new Date(NOW.getTime() + offsetMs);
@@ -69,26 +69,26 @@ function loadMeetNow() {
   return { meetNow, writes, deletes, listeners };
 }
 
-test('a MeetNow status expires two hours after it is set', () => {
+test('a MeetNow status expires five hours after it is set', () => {
   const { meetNow } = loadMeetNow();
 
-  assert.equal(meetNow.MEET_NOW_DURATION_MS, TWO_HOURS_MS);
+  assert.equal(meetNow.MEET_NOW_DURATION_MS, FIVE_HOURS_MS);
   assert.equal(
     meetNow.meetNowExpiry(NOW).toISOString(),
-    at(TWO_HOURS_MS).toISOString(),
+    at(FIVE_HOURS_MS).toISOString(),
   );
 });
 
 test('a status counts only while its expiry is still ahead', () => {
   const { meetNow } = loadMeetNow();
 
-  assert.equal(meetNow.isMeetNowActive(at(TWO_HOURS_MS), NOW), true);
+  assert.equal(meetNow.isMeetNowActive(at(FIVE_HOURS_MS), NOW), true);
   assert.equal(meetNow.isMeetNowActive(at(1000), NOW), true);
 
   // The instant it expires it is already over, not still counting.
   assert.equal(meetNow.isMeetNowActive(NOW, NOW), false);
   assert.equal(meetNow.isMeetNowActive(at(-1000), NOW), false);
-  assert.equal(meetNow.isMeetNowActive(at(-TWO_HOURS_MS), NOW), false);
+  assert.equal(meetNow.isMeetNowActive(at(-FIVE_HOURS_MS), NOW), false);
 
   // No stored status at all, and a status that cannot be read as a time.
   assert.equal(meetNow.isMeetNowActive(null, NOW), false);
@@ -100,9 +100,9 @@ test('a malformed status document reads as off rather than throwing', () => {
   const { meetNow } = loadMeetNow();
 
   assert.equal(
-    meetNow.readMeetNowExpiry({ expiresAt: timestampFor(at(TWO_HOURS_MS)) })
+    meetNow.readMeetNowExpiry({ expiresAt: timestampFor(at(FIVE_HOURS_MS)) })
       ?.toISOString(),
-    at(TWO_HOURS_MS).toISOString(),
+    at(FIVE_HOURS_MS).toISOString(),
   );
   assert.equal(
     meetNow.readMeetNowExpiry({ expiresAt: at(1000) })?.toISOString(),
@@ -126,7 +126,7 @@ test('an expired friend is dropped from the available list', () => {
   const rows = [
     { id: 'blake', name: 'Blake Garcia', photoURL: null, expiresAt: at(90 * 60 * 1000) },
     { id: 'lela', name: 'Lela W', photoURL: null, expiresAt: at(-60 * 1000) },
-    { id: 'spencer', name: 'Spencer Wiitanen', photoURL: null, expiresAt: at(TWO_HOURS_MS) },
+    { id: 'spencer', name: 'Spencer Wiitanen', photoURL: null, expiresAt: at(FIVE_HOURS_MS) },
     { id: 'andrew', name: 'Andrew', photoURL: null, expiresAt: null },
   ];
 
@@ -140,7 +140,7 @@ test('an expired friend is dropped from the available list', () => {
   assert.deepEqual(ids(later), ['spencer']);
 
   // And once both windows have closed, nobody is free.
-  assert.deepEqual(meetNow.activeMeetNowFriends(rows, at(TWO_HOURS_MS)), []);
+  assert.deepEqual(meetNow.activeMeetNowFriends(rows, at(FIVE_HOURS_MS)), []);
 });
 
 test('toggling on stores an expiry and toggling off deletes the status', async () => {
@@ -153,7 +153,7 @@ test('toggling on stores an expiry and toggling off deletes the status', async (
   assert.deepEqual(Object.keys(writes[0].data), ['expiresAt']);
   assert.equal(
     writes[0].data.expiresAt.toDate().toISOString(),
-    at(TWO_HOURS_MS).toISOString(),
+    at(FIVE_HOURS_MS).toISOString(),
   );
 
   // Toggling off removes the document outright, so a friend's listener sees it
@@ -173,12 +173,12 @@ test('watching a friend reports the stored expiry, and nothing once it is cleare
 
   listeners[0].onNext({
     exists: () => true,
-    data: () => ({ expiresAt: timestampFor(at(TWO_HOURS_MS)) }),
+    data: () => ({ expiresAt: timestampFor(at(FIVE_HOURS_MS)) }),
   });
   listeners[0].onNext({ exists: () => false, data: () => undefined });
 
   assert.equal(seen.length, 2);
-  assert.equal(seen[0].toISOString(), at(TWO_HOURS_MS).toISOString());
+  assert.equal(seen[0].toISOString(), at(FIVE_HOURS_MS).toISOString());
   assert.equal(seen[1], null);
 
   stop();
@@ -433,7 +433,7 @@ test('Home renders the real availability list, not a placeholder', () => {
       useMeetNowFriends: () => ({ friends, loading: false, error: false }),
       useMeetNowStatus: () => ({
         available: true,
-        expiresAt: at(TWO_HOURS_MS),
+        expiresAt: at(FIVE_HOURS_MS),
         loading: false,
         saving: false,
         error: '',
@@ -473,4 +473,24 @@ test('Home renders the real availability list, not a placeholder', () => {
   assert.ok(!shown.includes('Spencer Wiitanen'));
   // The four hardcoded names the bar used to ship with are gone for good.
   assert.ok(!shown.includes('Ryan Carrasco'));
+});
+
+test('orderedMeetNowFriends puts free friends first (most recent first) followed by away friends alphabetically', () => {
+  const { meetNow } = loadMeetNow();
+
+  const ordered = meetNow.orderedMeetNowFriends(
+    [
+      { id: 'lela', name: 'Lela W', photoURL: null, expiresAt: null },
+      { id: 'blake', name: 'Blake Garcia', photoURL: null, expiresAt: at(60 * 60 * 1000) },
+      { id: 'andrew', name: 'Andrew', photoURL: null, expiresAt: at(-1000) },
+      { id: 'spencer', name: 'Spencer Wiitanen', photoURL: null, expiresAt: at(FIVE_HOURS_MS) },
+    ],
+    NOW,
+  );
+
+  assert.deepEqual(ids(ordered), ['spencer', 'blake', 'andrew', 'lela']);
+  assert.equal(ordered[0].available, true);
+  assert.equal(ordered[1].available, true);
+  assert.equal(ordered[2].available, false);
+  assert.equal(ordered[3].available, false);
 });

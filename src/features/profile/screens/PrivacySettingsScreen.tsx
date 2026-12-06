@@ -74,11 +74,6 @@ export function PrivacySettingsScreen({ navigation }: NativeStackScreenProps<Pro
     <LinearGradient colors={gradients.background} style={styles.screen}>
       <ScreenHeader title="Privacy Settings" onBack={() => navigation.goBack()} />
       <View style={styles.content}>
-        <View style={styles.row}>
-          <Text style={styles.label}>Free Now Visibility</Text>
-          <Switch accessibilityLabel="Free Now Visibility" value={false} disabled />
-        </View>
-
         <Text style={styles.sectionTitle}>CALENDAR PRIVACY</Text>
         <View style={styles.row}>
           <Text style={styles.label}>Make Calendar Private</Text>

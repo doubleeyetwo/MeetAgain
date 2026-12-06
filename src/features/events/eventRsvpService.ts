@@ -5,7 +5,7 @@ import {
 
 import { db } from '@/config/firebase';
 
-export type RSVPStatus = 'yes' | 'no';
+export type RSVPStatus = 'yes' | 'no' | 'pending';
 
 export async function updateEventRSVP(
   eventId: string,

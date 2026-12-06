@@ -7,6 +7,7 @@
     "userInterfaceStyle": "automatic",
     "scheme": "meetagain",
     "ios": {
+      "icon": "./assets/app-icon.png",
       "supportsTablet": true,
       "bundleIdentifier": "com.fivestack.meetagain",
       "infoPlist": {
@@ -23,6 +24,7 @@
       "bundler": "metro"
     },
     "plugins": [
+      "expo-notifications",
       "expo-status-bar",
       "expo-font",
       "expo-web-browser",

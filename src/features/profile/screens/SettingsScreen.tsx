@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -14,7 +14,7 @@ import { useAuth } from '@/features/auth/AuthContext';
 import { deleteAccount } from '@/features/profile/deleteAccount';
 import type { CalendarPrivacy } from '@/features/calendar/calendarPrivacy';
 import { disconnectGoogleCalendar, getCalendarPrivacy, getGoogleCalendarSnapshot, importGoogleCalendar } from '@/features/calendar/googleCalendar';
-import { GOOGLE_EVENTS_READONLY_SCOPE, googleCalendarScopes, parseGrantedScopes } from '@/features/calendar/googleCalendarHelpers';
+import { GOOGLE_CALENDAR_SCOPES, GOOGLE_EVENTS_READONLY_SCOPE, parseGrantedScopes } from '@/features/calendar/googleCalendarHelpers';
 import { clearAllGoogleCalendarTokens, getGoogleCalendarToken, rememberGoogleCalendarToken } from '@/features/calendar/googleCalendarTokenCache';
 import { ProfileStackParamList } from '@/navigation/types';
 import { colors, gradientDirection, gradients, radius, spacing, text } from '@/theme';
@@ -90,13 +90,12 @@ export function SettingsScreen() {
     android: googleClientIds.androidClientId,
     default: googleClientIds.webClientId,
   });
-  // Loaded with the calendar status. Event access is requested only from users who turned
-  // "Make Calendar Private" off in Privacy Settings.
+  // Loaded with the calendar status. Event details are shared with friends only when
+  // "Make Calendar Private" is off in Privacy Settings.
   const [calendarPrivacy, setSavedCalendarPrivacy] = useState<CalendarPrivacy>('busy-only');
-  const googleScopes = useMemo(() => googleCalendarScopes(calendarPrivacy === 'details'), [calendarPrivacy]);
   const [googleRequest, , promptGoogle] = Google.useAuthRequest({
     clientId: googleClientId?.trim() || 'unconfigured-google-client-id',
-    scopes: googleScopes,
+    scopes: GOOGLE_CALENDAR_SCOPES,
     selectAccount: true,
     shouldAutoExchangeCode: false,
   });
@@ -161,10 +160,10 @@ export function SettingsScreen() {
         throw new Error('Google Calendar import needs a development build on iOS or Android. You can still view a saved snapshot in Expo Go.');
       }
       if (!googleClientId?.trim()) throw new Error('Google Calendar sign-in is not configured. Add the platform OAuth client ID in your setup.');
-      const includeDetails = calendarPrivacy === 'details';
-      // A cached token granted before the user opted into sharing details lacks event access.
-      let accessToken = getGoogleCalendarToken(user.uid, Date.now(), includeDetails ? [GOOGLE_EVENTS_READONLY_SCOPE] : []);
-      let detailsGranted = includeDetails;
+      const shareDetails = calendarPrivacy === 'details';
+      // A cached token without event access (unticked on Google's consent screen) asks Google again.
+      let accessToken = getGoogleCalendarToken(user.uid, Date.now(), [GOOGLE_EVENTS_READONLY_SCOPE]);
+      let eventsGranted = true;
       if (!accessToken) {
         if (!googleRequest) throw new Error('Google Calendar sign-in is not ready. Try again.');
         const authResult = await promptGoogle();
@@ -189,14 +188,14 @@ export function SettingsScreen() {
         }
         if (!accessToken) throw new Error('Google did not provide calendar access. Try again.');
         // Google lets people untick individual permissions, so check what was actually granted.
-        const granted = parseGrantedScopes(grantedScope) ?? googleScopes;
+        const granted = parseGrantedScopes(grantedScope) ?? GOOGLE_CALENDAR_SCOPES;
         rememberGoogleCalendarToken(user.uid, accessToken, expiresIn, Date.now(), granted);
-        detailsGranted = includeDetails && granted.includes(GOOGLE_EVENTS_READONLY_SCOPE);
+        eventsGranted = granted.includes(GOOGLE_EVENTS_READONLY_SCOPE);
       }
-      await importGoogleCalendar(user.uid, accessToken, new Date(), { includeDetails: detailsGranted });
+      await importGoogleCalendar(user.uid, accessToken, new Date(), { includeEvents: eventsGranted, shareDetails });
       await refreshCalendarStatus();
-      if (includeDetails && !detailsGranted) {
-        setError('Google did not grant access to event details, so only busy/free times were saved.');
+      if (!eventsGranted) {
+        setError('Google did not grant access to your events, so only busy/free times were saved.');
       }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Could not update Google Calendar connection.');
@@ -317,8 +316,7 @@ export function SettingsScreen() {
             <SettingsRow
               icon="notifications-outline"
               label="Notification Settings"
-              // Destination is Manage Notifications (#36).
-              onPress={() => {}}
+              onPress={() => navigation.navigate('NotificationSettings')}
             />
           </SettingsCard>
 
@@ -345,8 +343,8 @@ export function SettingsScreen() {
             </Text>
             <Text style={styles.calendarHint}>
               {calendarPrivacy === 'details'
-                ? 'Imports the next 4 months, including event titles, locations, and attendees that accepted friends can see.'
-                : 'Imports the next 4 months of busy/free times. Event details stay private.'}
+                ? 'Imports the next 4 months of events. Accepted friends can see event titles, locations, and attendees.'
+                : 'Imports the next 4 months of events for your calendar. Friends see only busy/free times.'}
             </Text>
             {calendarImported ? <PillButton label="Disconnect Google Calendar" color={colors.linkAccent} onPress={onDisconnectGoogleCalendar} disabled={busy || calendarLoading} /> : null}
             <PillButton label="Log Out" color={colors.danger} onPress={onLogOut} disabled={busy} />

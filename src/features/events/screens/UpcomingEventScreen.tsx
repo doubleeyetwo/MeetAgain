@@ -1,5 +1,6 @@
 import { MAX_PLANNING_ENTRIES, validItemPrice, validItems, validTasks } from '@/features/events/eventPlanning';
 import { eventAlert } from '@/features/events/eventAlert';
+import { updateEventRSVP, type RSVPStatus } from '@/features/events/eventRsvpService';
 
 import { useEffect, useState, useRef } from 'react';
 import {
@@ -41,13 +42,21 @@ type SavedEvent = {
   endAt: Timestamp;
   photoURL?: string | null;
   participantIds?: string[];
-  rsvps?: Record<string, 'yes' | 'no'>;
+  rsvps?: Record<string, RSVPStatus>;
   creatorId?: string;
   groupId?: string | null;
   reminderMinutesBefore?: number | null;
   items?: EventItem[];
   tasks?: EventTask[];
 };
+
+const REMINDER_OPTIONS: { label: string; minutes: number | null }[] = [
+  { label: '30 minutes before', minutes: 30 },
+  { label: '1 hour before', minutes: 60 },
+  { label: '2 hours before', minutes: 120 },
+  { label: '24 hours before', minutes: 1440 },
+  { label: 'No reminder', minutes: null },
+];
 
 function SectionHeading({ title }: { title: string }) {
   return (
@@ -74,6 +83,37 @@ export function UpcomingEventScreen({ navigation, route }: Props) {
   const { user } = useAuth();
 
   const [event, setEvent] = useState<SavedEvent | null>(null);
+  const [rsvpBusy, setRsvpBusy] = useState(false);
+  const rsvpBusyRef = useRef(false);
+  const participantIds = new Set(event?.participantIds);
+  const isParticipant = !!user && participantIds.has(user.uid);
+  const currentRsvp = user ? event?.rsvps?.[user.uid] : undefined;
+
+  // The creator is already a participant. Count each participant once using the live snapshot.
+  const rsvpCounts = { yes: 0, no: 0, pending: 0 };
+  for (const id of participantIds) {
+    rsvpCounts[event?.rsvps?.[id] ?? 'pending'] += 1;
+  }
+
+  const handleRsvp = async (status: 'yes' | 'no') => {
+    if (!user || !isParticipant || rsvpBusyRef.current) return;
+
+    const nextStatus: RSVPStatus = currentRsvp === status ? 'pending' : status;
+
+    // Lock immediately so a second press cannot submit before the disabled state renders.
+    rsvpBusyRef.current = true;
+    setRsvpBusy(true);
+    try {
+      await updateEventRSVP(eventId, user.uid, nextStatus);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Please try again.';
+      eventAlert('Unable to Update RSVP', message);
+    } finally {
+      rsvpBusyRef.current = false;
+      setRsvpBusy(false);
+    }
+  };
+
   const [draftItems, setDraftItems] = useState<EventItem[]>([]);
   const [draftTasks, setDraftTasks] = useState<EventTask[]>([]);
   const originalRef = useRef<{items: EventItem[]; tasks: EventTask[]} | null>(null);
@@ -99,6 +139,7 @@ const [newPrice, setNewPrice] = useState('');
  const [photoLoading, setPhotoLoading] = useState(false);
  const [descriptionEditorOpen, setDescriptionEditorOpen] = useState(false);
  const [descriptionDraft, setDescriptionDraft] = useState('');
+ const [reminderOpen, setReminderOpen] = useState(false);
 const [saveDiagnostic, setSaveDiagnostic] = useState<string | null>(null);
 const [deleteEventConfirmOpen, setDeleteEventConfirmOpen] = useState(false);
 const [deletingEvent, setDeletingEvent] = useState(false);
@@ -128,6 +169,7 @@ const isCreator = !!user && event?.creatorId === user.uid;
 const canEdit = !!user && !invalidPlanning && !isPast && (event?.participantIds ?? []).includes(user.uid);
 const canManage = canEdit && isCreator;
  const canEditDetails = canEdit && !saving && !savingDetails && !dirty;
+ const canEditReminder = canEditDetails && isCreator;
 const markChanged = () => { dirtyRef.current = true; setDirty(true); setSaveDiagnostic(null); };
 const updateDraft = (type: 'item' | 'task', update: (entries: any[]) => any[]) => {
   if (type === 'item') setDraftItems(previous => update(previous));
@@ -280,6 +322,7 @@ const handleSave = async () => {
     location: event.location ?? '',
     startAt: event.startAt.toDate().toISOString(),
     endAt: event.endAt.toDate().toISOString(),
+    participantIds: event.participantIds ?? [],
   } : null;
 
   const openEditRoute = (target: 'EditEventDetails' | 'EditEventLocation' | 'EditEventTime') => {
@@ -290,7 +333,7 @@ const handleSave = async () => {
     else navigation.navigate('EditEventTime', editParams);
   };
 
-  const updateDetails = async (details: { description?: string; photoURL?: string | null }) => {
+  const updateDetails = async (details: { description?: string; photoURL?: string | null; reminderMinutesBefore?: number | null }) => {
     if (!user || !canEditDetails) return;
     setSavingDetails(true);
     try {
@@ -511,7 +554,33 @@ const handleSave = async () => {
           </Pressable>
 
           {/* ATTENDEES */}
-          <Text style={styles.sectionHeadingText}>Attendees</Text>
+          <View style={styles.attendeesHeading}>
+            <Text style={styles.sectionHeadingText}>Attendees</Text>
+            {isParticipant && (
+              <View style={styles.rsvpActions}>
+                {([
+                  { status: 'no', icon: 'thumbs-down', label: 'RSVP No' },
+                  { status: 'yes', icon: 'thumbs-up', label: 'RSVP Yes' },
+                ] as const).map(({ status, icon, label }) => {
+                  const selected = currentRsvp === status;
+                  return (
+                    <Pressable
+                      key={status}
+                      onPress={() => handleRsvp(status)}
+                      disabled={rsvpBusy}
+                      hitSlop={10}
+                      accessibilityRole="button"
+                      accessibilityLabel={label}
+                      accessibilityState={{ selected, disabled: rsvpBusy }}
+                      style={[styles.rsvpButton, rsvpBusy && styles.rsvpButtonDisabled]}
+                    >
+                      <Ionicons name={selected ? icon : `${icon}-outline`} size={21} color={colors.white} />
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+          </View>
 
           <ScrollView
             horizontal
@@ -543,18 +612,73 @@ const handleSave = async () => {
             })}
           </ScrollView>
 
+          {isParticipant && (
+            <View style={styles.rsvpSummary}>
+              {[
+                { label: 'Going', count: rsvpCounts.yes, color: colors.freeDay.high },
+                { label: 'Declined', count: rsvpCounts.no, color: '#ff9da8' },
+                { label: 'Pending', count: rsvpCounts.pending, color: colors.linkAccent },
+              ].map(({ label, count, color }) => (
+                <View key={label} style={styles.rsvpSummaryColumn}>
+                  <Text style={[styles.rsvpSummaryCount, { color }]}>{count}</Text>
+                  <Text style={styles.rsvpSummaryLabel}>{label}</Text>
+                </View>
+              ))}
+            </View>
+          )}
+
           {/* REMINDER */}
           <View style={styles.reminderContainer}>
-            <View style={styles.reminderButton}>
-              <Text style={styles.reminderText}>
-                Reminder: {reminderLabel}
-              </Text>
-              <Ionicons
-                name="notifications-outline"
-                size={21}
-                color={colors.white}
-              />
-            </View>
+            {canEditReminder ? (
+              <>
+                <Pressable
+                  style={styles.reminderButton}
+                  onPress={() => setReminderOpen((open) => !open)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Reminder: ${reminderLabel}`}
+                  accessibilityState={{ expanded: reminderOpen }}
+                >
+                  <Text style={styles.reminderText}>
+                    Reminder: {reminderLabel}
+                  </Text>
+                  <Ionicons
+                    name={reminderOpen ? 'chevron-up' : 'chevron-down'}
+                    size={26}
+                    color={colors.white}
+                  />
+                </Pressable>
+
+                {reminderOpen && (
+                  <View style={styles.reminderOptions}>
+                    {REMINDER_OPTIONS.map((option) => (
+                      <Pressable
+                        key={option.label}
+                        style={styles.reminderOption}
+                        onPress={() => {
+                          setReminderOpen(false);
+                          void updateDetails({ reminderMinutesBefore: option.minutes });
+                        }}
+                      >
+                        <Text style={styles.reminderText}>
+                          {option.label}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
+              </>
+            ) : (
+              <View style={styles.reminderButton}>
+                <Text style={styles.reminderText}>
+                  Reminder: {reminderLabel}
+                </Text>
+                <Ionicons
+                  name="notifications-outline"
+                  size={21}
+                  color={colors.white}
+                />
+              </View>
+            )}
           </View>
 
           {/* ITEMS */}
@@ -997,6 +1121,42 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.regular,
     fontSize: 16,
   },
+  attendeesHeading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  rsvpActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 18,
+  },
+  rsvpButton: {
+    padding: 3,
+  },
+  rsvpButtonDisabled: {
+    opacity: 0.5,
+  },
+  rsvpSummary: {
+    flexDirection: 'row',
+    backgroundColor: colors.cardDarker,
+    borderRadius: 18,
+    paddingVertical: 8,
+    marginBottom: 12,
+  },
+  rsvpSummaryColumn: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  rsvpSummaryCount: {
+    fontFamily: fontFamily.regular,
+    fontSize: 17,
+  },
+  rsvpSummaryLabel: {
+    fontFamily: fontFamily.regular,
+    fontSize: 13,
+    color: colors.white,
+  },
   attendeeRow: {
     marginTop: 10,
     marginBottom: 18,
@@ -1035,6 +1195,16 @@ const styles = StyleSheet.create({
     color: colors.white,
     fontFamily: fontFamily.regular,
     fontSize: 17,
+  },
+  reminderOptions: {
+    marginTop: 5,
+    borderRadius: 16,
+    backgroundColor: colors.cardLighter,
+    overflow: 'hidden',
+  },
+  reminderOption: {
+    paddingHorizontal: 13,
+    paddingVertical: 12,
   },
   sectionHeading: {
     flexDirection: 'row',

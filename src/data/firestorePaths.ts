@@ -9,4 +9,5 @@ export const collections = {
   freeNow: 'freeNow',
   memories: 'memories',
   publicProfiles: 'publicProfiles',
+  notificationSettings: 'notificationSettings',
 } as const;

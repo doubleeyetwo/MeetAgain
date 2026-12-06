@@ -80,6 +80,7 @@ export type AvailabilityPoll = {
 export type AppNotification = {
   id: string;
   recipientId: string;
+  eventId?: string;
   type: 'event' | 'friend' | 'poll' | 'system';
   title: string;
   body: string;

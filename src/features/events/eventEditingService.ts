@@ -1,12 +1,24 @@
 
 import {
   doc,
+  getDoc,
   runTransaction,
   serverTimestamp,
   Timestamp,
+  writeBatch,
 } from 'firebase/firestore';
 
 import { db } from '@/config/firebase';
+import { collections } from '@/data/firestorePaths';
+import {
+  buildEventChangeNotificationId,
+  buildExpoPushMessages,
+  detectChangedScheduleFields,
+  type EventScheduleChangeField,
+  formatEventChangeNotification,
+  generateEditId,
+  sendExpoPushMessages,
+} from '@/features/notifications/eventChangeNotification';
 import type { EventItem, EventTask } from '@/types/models';
 
 type PlanningDraft = {
@@ -27,6 +39,7 @@ type EditableEvent = {
   location?: string | { name: string; address?: string };
   startAt: Timestamp;
   endAt: Timestamp;
+  reminderMinutesBefore?: number | null;
   items?: EventItem[];
   tasks?: EventTask[];
 };
@@ -39,6 +52,7 @@ export type EventDetailsDraft = {
   location?: string | { name: string; address?: string };
   startAt?: Timestamp;
   endAt?: Timestamp;
+  reminderMinutesBefore?: number | null;
 };
 
 const canonical = (value: unknown): unknown => {
@@ -253,11 +267,22 @@ export async function saveEventPlanningDraft(
     const update: Record<string, unknown> = {};
 
     if (!same(currentItems, draft.items)) {
-      update.items = draft.items;
+      update.items = draft.items.map(({ id, name, price, completed, assigneeId }) => ({
+        id,
+        name,
+        price,
+        completed,
+        assigneeId,
+      }));
     }
 
     if (!same(currentTasks, draft.tasks)) {
-      update.tasks = draft.tasks;
+      update.tasks = draft.tasks.map(({ id, name, completed, assigneeId }) => ({
+        id,
+        name,
+        completed,
+        assigneeId,
+      }));
     }
 
     if (Object.keys(update).length === 0) {
@@ -269,6 +294,80 @@ export async function saveEventPlanningDraft(
       updatedAt: serverTimestamp(),
     });
   });
+}
+
+async function dispatchEventChangeNotifications(
+  eventId: string,
+  actorId: string,
+  eventTitle: string,
+  participantIds: string[],
+  changedFields: EventScheduleChangeField[],
+): Promise<void> {
+  const recipients = participantIds.filter((uid) => uid && uid !== actorId);
+  if (recipients.length === 0 || changedFields.length === 0) return;
+
+  const [editorResult, ...settingsResults] = await Promise.allSettled([
+    getDoc(doc(db, collections.publicProfiles, actorId)),
+    ...recipients.map((uid) => getDoc(doc(db, collections.notificationSettings, uid))),
+  ]);
+
+  let editorName = 'Someone';
+  if (editorResult.status === 'fulfilled' && editorResult.value.exists()) {
+    const profile = editorResult.value.data() as { displayName?: unknown; username?: unknown };
+    if (typeof profile.displayName === 'string' && profile.displayName.trim()) {
+      editorName = profile.displayName.trim();
+    } else if (typeof profile.username === 'string' && profile.username.trim()) {
+      editorName = profile.username.trim();
+    }
+  }
+
+  const notification = formatEventChangeNotification({
+    eventTitle,
+    editorName,
+    changedFields,
+  });
+
+  const editId = generateEditId();
+  try {
+    const batch = writeBatch(db);
+    for (const recipientId of recipients) {
+      const notifRef = doc(
+        db,
+        collections.notifications,
+        buildEventChangeNotificationId(eventId, editId, recipientId),
+      );
+      batch.set(notifRef, {
+        recipientId,
+        eventId,
+        type: 'event',
+        title: notification.title,
+        body: notification.body,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch {
+    // Still attempt push delivery even if in-app notification persistence fails.
+  }
+
+  const settingsByUid: Record<string, { enabled?: unknown; expoPushToken?: unknown } | null> = {};
+  recipients.forEach((uid, index) => {
+    const result = settingsResults[index];
+    settingsByUid[uid] =
+      result?.status === 'fulfilled' && result.value.exists()
+        ? (result.value.data() as { enabled?: unknown; expoPushToken?: unknown })
+        : null;
+  });
+
+  const { messages } = buildExpoPushMessages({
+    recipients,
+    settingsByUid,
+    title: notification.title,
+    body: notification.body,
+    eventId,
+  });
+
+  await sendExpoPushMessages(messages);
 }
 
 /**
@@ -284,6 +383,7 @@ export async function saveEventPlanningDraft(
  * - Location
  * - Start time
  * - End time
+ * - Reminder
  *
  * This does not modify invitations, RSVP responses,
  * items, tasks, or event ownership.
@@ -305,6 +405,7 @@ export async function saveEventDetails(
     'location',
     'startAt',
     'endAt',
+    'reminderMinutesBefore',
   ];
 
   const requestedKeys = Object.keys(changes);
@@ -323,7 +424,7 @@ export async function saveEventDetails(
 
   const ref = doc(db, 'events', eventId);
 
-  await runTransaction(db, async (tx) => {
+  const committed = await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
 
     if (!snap.exists()) {
@@ -339,11 +440,11 @@ export async function saveEventDetails(
     if (
       !isCreator &&
       requestedKeys.some((key) =>
-        ['location', 'startAt', 'endAt'].includes(key)
+        ['location', 'startAt', 'endAt', 'reminderMinutesBefore'].includes(key)
       )
     ) {
       throw new Error(
-        'Only the event creator can edit the date, time, or location.'
+        'Only the event creator can edit the date, time, location, or reminder.'
       );
     }
 
@@ -368,7 +469,7 @@ export async function saveEventDetails(
     }
 
     if (Object.keys(update).length === 0) {
-      return;
+      return null;
     }
 
     if (update.title !== undefined) {
@@ -424,6 +525,17 @@ export async function saveEventDetails(
       }
     }
 
+    if (update.reminderMinutesBefore !== undefined) {
+      const validReminders = [30, 60, 120, 1440];
+      if (
+        update.reminderMinutesBefore !== null &&
+        (typeof update.reminderMinutesBefore !== 'number' ||
+          !validReminders.includes(update.reminderMinutesBefore))
+      ) {
+        throw new Error('Invalid event reminder.');
+      }
+    }
+
     const nextStart = changes.startAt ?? event.startAt;
     const nextEnd = changes.endAt ?? event.endAt;
 
@@ -441,5 +553,36 @@ export async function saveEventDetails(
       ...update,
       updatedAt: serverTimestamp(),
     });
+
+    const changedFields = detectChangedScheduleFields(
+      {
+        startAtMs: event.startAt.toMillis(),
+        endAtMs: event.endAt.toMillis(),
+        location: event.location,
+      },
+      {
+        startAtMs: nextStart.toMillis(),
+        endAtMs: nextEnd.toMillis(),
+        location: changes.location !== undefined ? changes.location : event.location,
+      },
+    );
+
+    return {
+      eventTitle: typeof update.title === 'string' ? update.title : event.title,
+      participantIds: event.participantIds,
+      changedFields,
+    };
   });
+
+  if (committed && committed.changedFields.length > 0) {
+    void dispatchEventChangeNotifications(
+      eventId,
+      actorId,
+      committed.eventTitle,
+      committed.participantIds,
+      committed.changedFields,
+    ).catch(() => {
+      // Push and history writes are best-effort after the event edit commits.
+    });
+  }
 }
