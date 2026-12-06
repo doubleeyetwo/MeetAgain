@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -12,7 +12,9 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useAuth } from '@/features/auth/AuthContext';
 import { deleteAccount } from '@/features/profile/deleteAccount';
-import { disconnectGoogleCalendar, getGoogleCalendarSnapshot, importGoogleCalendar } from '@/features/calendar/googleCalendar';
+import type { CalendarPrivacy } from '@/features/calendar/calendarPrivacy';
+import { disconnectGoogleCalendar, getCalendarPrivacy, getGoogleCalendarSnapshot, importGoogleCalendar } from '@/features/calendar/googleCalendar';
+import { GOOGLE_EVENTS_READONLY_SCOPE, googleCalendarScopes, parseGrantedScopes } from '@/features/calendar/googleCalendarHelpers';
 import { clearAllGoogleCalendarTokens, getGoogleCalendarToken, rememberGoogleCalendarToken } from '@/features/calendar/googleCalendarTokenCache';
 import { ProfileStackParamList } from '@/navigation/types';
 import { colors, gradientDirection, gradients, radius, spacing, text } from '@/theme';
@@ -88,9 +90,13 @@ export function SettingsScreen() {
     android: googleClientIds.androidClientId,
     default: googleClientIds.webClientId,
   });
+  // Loaded with the calendar status. Event access is requested only from users who turned
+  // "Make Calendar Private" off in Privacy Settings.
+  const [calendarPrivacy, setSavedCalendarPrivacy] = useState<CalendarPrivacy>('busy-only');
+  const googleScopes = useMemo(() => googleCalendarScopes(calendarPrivacy === 'details'), [calendarPrivacy]);
   const [googleRequest, , promptGoogle] = Google.useAuthRequest({
     clientId: googleClientId?.trim() || 'unconfigured-google-client-id',
-    scopes: ['https://www.googleapis.com/auth/calendar.freebusy'],
+    scopes: googleScopes,
     selectAccount: true,
     shouldAutoExchangeCode: false,
   });
@@ -114,10 +120,17 @@ export function SettingsScreen() {
     const requestId = ++calendarStatusRequest.current;
     setCalendarLoading(true);
     try {
-      const snapshot = user ? await getGoogleCalendarSnapshot(user.uid) : null;
+      const [snapshot, privacy] = user
+        ? await Promise.all([
+          getGoogleCalendarSnapshot(user.uid),
+          // If the setting cannot be read, import busy/free times only.
+          getCalendarPrivacy(user.uid).catch((): CalendarPrivacy => 'busy-only'),
+        ])
+        : [null, 'busy-only' as const];
       if (calendarStatusRequest.current !== requestId) return;
       setCalendarImported(snapshot !== null);
       setCalendarLastUpdated(snapshot?.lastUpdated ?? null);
+      setSavedCalendarPrivacy(privacy);
     } catch (failure) {
       if (calendarStatusRequest.current !== requestId) return;
       setError(failure instanceof Error ? failure.message : 'Could not check Google Calendar status.');
@@ -148,7 +161,10 @@ export function SettingsScreen() {
         throw new Error('Google Calendar import needs a development build on iOS or Android. You can still view a saved snapshot in Expo Go.');
       }
       if (!googleClientId?.trim()) throw new Error('Google Calendar sign-in is not configured. Add the platform OAuth client ID in your setup.');
-      let accessToken = getGoogleCalendarToken(user.uid);
+      const includeDetails = calendarPrivacy === 'details';
+      // A cached token granted before the user opted into sharing details lacks event access.
+      let accessToken = getGoogleCalendarToken(user.uid, Date.now(), includeDetails ? [GOOGLE_EVENTS_READONLY_SCOPE] : []);
+      let detailsGranted = includeDetails;
       if (!accessToken) {
         if (!googleRequest) throw new Error('Google Calendar sign-in is not ready. Try again.');
         const authResult = await promptGoogle();
@@ -156,6 +172,7 @@ export function SettingsScreen() {
         if (authResult.type !== 'success') throw new Error('Google Calendar sign-in failed. Try again.');
         accessToken = authResult.authentication?.accessToken ?? null;
         let expiresIn = authResult.authentication?.expiresIn;
+        let grantedScope: string | undefined = authResult.authentication?.scope ?? authResult.params.scope;
         const code = authResult.params.code;
         if (!accessToken && typeof code === 'string' && Platform.OS !== 'web') {
           const nativeClientId = Platform.OS === 'ios' ? googleClientIds.iosClientId : googleClientIds.androidClientId;
@@ -168,12 +185,19 @@ export function SettingsScreen() {
           }, Google.discovery);
           accessToken = token.accessToken;
           expiresIn = token.expiresIn;
+          grantedScope = token.scope ?? grantedScope;
         }
         if (!accessToken) throw new Error('Google did not provide calendar access. Try again.');
-        rememberGoogleCalendarToken(user.uid, accessToken, expiresIn);
+        // Google lets people untick individual permissions, so check what was actually granted.
+        const granted = parseGrantedScopes(grantedScope) ?? googleScopes;
+        rememberGoogleCalendarToken(user.uid, accessToken, expiresIn, Date.now(), granted);
+        detailsGranted = includeDetails && granted.includes(GOOGLE_EVENTS_READONLY_SCOPE);
       }
-      await importGoogleCalendar(user.uid, accessToken);
+      await importGoogleCalendar(user.uid, accessToken, new Date(), { includeDetails: detailsGranted });
       await refreshCalendarStatus();
+      if (includeDetails && !detailsGranted) {
+        setError('Google did not grant access to event details, so only busy/free times were saved.');
+      }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Could not update Google Calendar connection.');
       await refreshCalendarStatus();
@@ -319,7 +343,11 @@ export function SettingsScreen() {
                 ? `Saved busy-time snapshot${calendarLastUpdated ? ` · updated ${calendarLastUpdated.toLocaleString()}` : ''}.`
                 : 'No calendar snapshot saved.'}
             </Text>
-            <Text style={styles.calendarHint}>Imports the next 4 months of calendar data.</Text>
+            <Text style={styles.calendarHint}>
+              {calendarPrivacy === 'details'
+                ? 'Imports the next 4 months, including event titles, locations, and attendees that accepted friends can see.'
+                : 'Imports the next 4 months of busy/free times. Event details stay private.'}
+            </Text>
             {calendarImported ? <PillButton label="Disconnect Google Calendar" color={colors.linkAccent} onPress={onDisconnectGoogleCalendar} disabled={busy || calendarLoading} /> : null}
             <PillButton label="Log Out" color={colors.danger} onPress={onLogOut} disabled={busy} />
             <PillButton

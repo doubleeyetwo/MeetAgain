@@ -1,4 +1,5 @@
-type CachedToken = { accessToken: string; expiresAt: number };
+// scopes is absent for a token whose granted scopes are unknown.
+type CachedToken = { accessToken: string; expiresAt: number; scopes?: string[] };
 
 const tokens = new Map<string, CachedToken>();
 const MAX_TOKEN_LIFETIME_MS = 60 * 60 * 1000;
@@ -19,17 +20,20 @@ function storageKey(uid: string) {
   return `${STORAGE_PREFIX}${encodeURIComponent(uid)}`;
 }
 
-export function rememberGoogleCalendarToken(uid: string, accessToken: string, expiresInSeconds?: number, now = Date.now()) {
+export function rememberGoogleCalendarToken(uid: string, accessToken: string, expiresInSeconds?: number, now = Date.now(), scopes?: readonly string[]) {
   if (!uid || !accessToken) return;
   const requestedLifetime = Number.isFinite(expiresInSeconds) && (expiresInSeconds as number) > 0
     ? (expiresInSeconds as number) * 1000
     : DEFAULT_TOKEN_LIFETIME_MS;
-  const cached = { accessToken, expiresAt: now + Math.min(requestedLifetime, MAX_TOKEN_LIFETIME_MS) };
+  const cached: CachedToken = { accessToken, expiresAt: now + Math.min(requestedLifetime, MAX_TOKEN_LIFETIME_MS) };
+  if (scopes) cached.scopes = [...scopes];
   tokens.set(uid, cached);
   try { sessionStore()?.setItem(storageKey(uid), JSON.stringify(cached)); } catch { /* Storage may be unavailable or full. */ }
 }
 
-export function getGoogleCalendarToken(uid: string, now = Date.now()): string | null {
+// With requiredScopes, a token missing one of them (or with unknown scopes) is not returned, so the
+// caller asks Google again. The token stays cached for imports that need fewer scopes.
+export function getGoogleCalendarToken(uid: string, now = Date.now(), requiredScopes: readonly string[] = []): string | null {
   let cached = tokens.get(uid);
   if (!cached) {
     try {
@@ -40,6 +44,9 @@ export function getGoogleCalendarToken(uid: string, now = Date.now()): string | 
           && typeof parsed.accessToken === 'string' && parsed.accessToken
           && typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt)) {
           cached = { accessToken: parsed.accessToken, expiresAt: parsed.expiresAt };
+          if ('scopes' in parsed && Array.isArray(parsed.scopes) && parsed.scopes.every((scope) => typeof scope === 'string')) {
+            cached.scopes = parsed.scopes as string[];
+          }
           tokens.set(uid, cached);
         } else {
           sessionStore()?.removeItem(storageKey(uid));
@@ -55,6 +62,8 @@ export function getGoogleCalendarToken(uid: string, now = Date.now()): string | 
     try { sessionStore()?.removeItem(storageKey(uid)); } catch { /* Ignore unavailable storage. */ }
     return null;
   }
+  const granted = cached.scopes;
+  if (requiredScopes.length && !requiredScopes.every((scope) => granted?.includes(scope))) return null;
   return cached.accessToken;
 }
 

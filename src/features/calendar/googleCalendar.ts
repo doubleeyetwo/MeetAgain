@@ -1,10 +1,21 @@
 import { deleteDoc, doc, getDoc, getDocFromServer, serverTimestamp, setDoc, Timestamp, writeBatch } from 'firebase/firestore';
 import { db } from '@/config/firebase';
-import { buildImportChunks, buildImportRange, BusyInterval, parseBusyIntervals } from '@/features/calendar/googleCalendarHelpers';
+import { collections } from '@/data/firestorePaths';
+import { CalendarPrivacy, parseCalendarPrivacy } from '@/features/calendar/calendarPrivacy';
+import {
+  buildImportChunks,
+  buildImportRange,
+  BusyInterval,
+  CalendarEventDetail,
+  MAX_EVENT_DETAILS,
+  parseBusyIntervals,
+  parseCalendarEvents,
+  parseStoredEventDetails,
+} from '@/features/calendar/googleCalendarHelpers';
 import { clearGoogleCalendarToken } from '@/features/calendar/googleCalendarTokenCache';
 
 export { buildImportChunks, buildImportRange, parseBusyIntervals } from '@/features/calendar/googleCalendarHelpers';
-export type { BusyInterval } from '@/features/calendar/googleCalendarHelpers';
+export type { BusyInterval, CalendarEventDetail } from '@/features/calendar/googleCalendarHelpers';
 
 export type CalendarSnapshot = {
   rangeStart: Date;
@@ -13,9 +24,67 @@ export type CalendarSnapshot = {
   lastUpdated: Date | null;
 };
 
-const FREEBUSY_URL = 'https://www.googleapis.com/calendar/v3/freeBusy';
+export type CalendarDetailsSnapshot = {
+  rangeStart: Date;
+  rangeEnd: Date;
+  events: CalendarEventDetail[];
+};
 
-export async function importGoogleCalendar(uid: string, accessToken: string, now = new Date()): Promise<void> {
+const FREEBUSY_URL = 'https://www.googleapis.com/calendar/v3/freeBusy';
+const EVENTS_URL = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
+const EVENT_FIELDS = 'nextPageToken,items(status,transparency,summary,location,start,end,attendees(self,resource,displayName,email,responseStatus))';
+
+async function throwGoogleError(uid: string, response: Response): Promise<never> {
+  if (response.status === 401 || response.status === 403) {
+    clearGoogleCalendarToken(uid);
+    throw new Error('Google access expired or was denied. Import again and grant calendar access.');
+  }
+  let detail = '';
+  try {
+    const error = await response.json() as { error?: { message?: unknown } };
+    if (typeof error.error?.message === 'string') detail = ` ${error.error.message}`;
+  } catch { /* Keep the HTTP status when Google returns no JSON body. */ }
+  throw new Error(`Google Calendar could not be imported (HTTP ${response.status}).${detail}`);
+}
+
+// Built by hand because React Native's URLSearchParams is incomplete on some platforms.
+function queryString(params: Record<string, string>) {
+  return Object.entries(params).map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&');
+}
+
+async function fetchEventDetails(uid: string, accessToken: string, start: Date, end: Date): Promise<CalendarEventDetail[]> {
+  const events: CalendarEventDetail[] = [];
+  let pageToken: string | undefined;
+  do {
+    const params: Record<string, string> = {
+      timeMin: start.toISOString(),
+      timeMax: end.toISOString(),
+      singleEvents: 'true',
+      orderBy: 'startTime',
+      maxResults: '250',
+      fields: EVENT_FIELDS,
+    };
+    if (pageToken) params.pageToken = pageToken;
+    const response = await fetch(`${EVENTS_URL}?${queryString(params)}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!response.ok) await throwGoogleError(uid, response);
+    const result = await response.json() as { items?: unknown; nextPageToken?: unknown };
+    events.push(...parseCalendarEvents(result.items));
+    if (events.length > MAX_EVENT_DETAILS) throw new Error('This calendar has too many events to share details for at once.');
+    pageToken = typeof result.nextPageToken === 'string' && result.nextPageToken ? result.nextPageToken : undefined;
+  } while (pageToken);
+  return events;
+}
+
+// includeDetails is true only when the user turned "Make Calendar Private" off and granted event access.
+// Otherwise any previously saved event details are deleted in the same write.
+export async function importGoogleCalendar(
+  uid: string,
+  accessToken: string,
+  now = new Date(),
+  { includeDetails = false }: { includeDetails?: boolean } = {},
+): Promise<void> {
   if (!uid || !accessToken) throw new Error('Sign in to Google Calendar and try again.');
   const { start, end } = buildImportRange(now);
   const busy: BusyInterval[] = [];
@@ -30,29 +99,32 @@ export async function importGoogleCalendar(uid: string, accessToken: string, now
         items: [{ id: 'primary' }],
       }),
     });
-    if (!response.ok) {
-      if (response.status === 401 || response.status === 403) {
-        clearGoogleCalendarToken(uid);
-        throw new Error('Google access expired or was denied. Import again and grant calendar access.');
-      }
-      let detail = '';
-      try {
-        const error = await response.json() as { error?: { message?: unknown } };
-        if (typeof error.error?.message === 'string') detail = ` ${error.error.message}`;
-      } catch { /* Keep the HTTP status when Google returns no JSON body. */ }
-      throw new Error(`Google Calendar could not be imported (HTTP ${response.status}).${detail}`);
-    }
+    if (!response.ok) await throwGoogleError(uid, response);
     const result = await response.json() as { calendars?: { primary?: { busy?: unknown; errors?: unknown[] } } };
     if (result.calendars?.primary?.errors?.length) throw new Error('Google could not read your primary calendar. Check access and try again.');
     busy.push(...parseBusyIntervals(result.calendars?.primary?.busy));
     if (busy.length > 1000) throw new Error('This calendar has too many busy times to import at once.');
   }
-  await setDoc(doc(db, 'calendarImports', uid), {
+  const events = includeDetails ? await fetchEventDetails(uid, accessToken, start, end) : null;
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'calendarImports', uid), {
     rangeStart: Timestamp.fromDate(start),
     rangeEnd: Timestamp.fromDate(end),
     busy,
     lastUpdated: serverTimestamp(),
   });
+  const detailsRef = doc(db, 'calendarDetails', uid);
+  if (events) {
+    batch.set(detailsRef, {
+      rangeStart: Timestamp.fromDate(start),
+      rangeEnd: Timestamp.fromDate(end),
+      events,
+      lastUpdated: serverTimestamp(),
+    });
+  } else {
+    batch.delete(detailsRef);
+  }
+  await batch.commit();
 }
 
 export async function getGoogleCalendarSnapshot(uid: string, source: 'default' | 'server' = 'default'): Promise<CalendarSnapshot | null> {
@@ -75,6 +147,38 @@ export async function getGoogleCalendarSnapshot(uid: string, source: 'default' |
   };
 }
 
+// Event details another member may see. Always read from the server: the Firestore rules deny the
+// read while the owner's calendar is private, and a cached copy must not outlive that change.
+// Returns null when the details are hidden, missing, or unreadable, so callers show plain "Busy" blocks.
+export async function getSharedCalendarDetails(uid: string): Promise<CalendarDetailsSnapshot | null> {
+  let snapshot;
+  try {
+    snapshot = await getDocFromServer(doc(db, 'calendarDetails', uid));
+  } catch {
+    return null;
+  }
+  if (!snapshot.exists()) return null;
+  const data = snapshot.data();
+  if (!(data.rangeStart instanceof Timestamp) || !(data.rangeEnd instanceof Timestamp)) return null;
+  const events = parseStoredEventDetails(data.events);
+  if (!events) return null;
+  return { rangeStart: data.rangeStart.toDate(), rangeEnd: data.rangeEnd.toDate(), events };
+}
+
+export async function getCalendarPrivacy(uid: string): Promise<CalendarPrivacy> {
+  const snapshot = await getDocFromServer(doc(db, collections.users, uid));
+  return parseCalendarPrivacy(snapshot.exists() ? snapshot.data().calendarPrivacy : undefined);
+}
+
+// Making the calendar private also deletes saved event details in the same write,
+// so nothing beyond busy/free times stays stored for friends to read.
+export async function setCalendarPrivacy(uid: string, privacy: CalendarPrivacy): Promise<void> {
+  const batch = writeBatch(db);
+  batch.update(doc(db, collections.users, uid), { calendarPrivacy: privacy });
+  if (privacy === 'busy-only') batch.delete(doc(db, 'calendarDetails', uid));
+  await batch.commit();
+}
+
 export async function getCalendarSharing(uid: string): Promise<boolean> {
   return (await getDoc(doc(db, 'calendarSharing', uid))).exists();
 }
@@ -92,6 +196,7 @@ export async function disconnectGoogleCalendar(uid: string): Promise<void> {
   clearGoogleCalendarToken(uid);
   const batch = writeBatch(db);
   batch.delete(doc(db, 'calendarImports', uid));
+  batch.delete(doc(db, 'calendarDetails', uid));
   batch.delete(doc(db, 'calendarSharing', uid));
   await batch.commit();
 }

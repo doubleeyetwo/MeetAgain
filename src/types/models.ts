@@ -15,7 +15,8 @@ export type UserProfile = {
   photoURL?: string;
   photoDataUrl?: string;
   timezone?: string;
-  calendarPrivacy?: 'busy-only' | 'details' | 'none';
+  // Missing means 'busy-only'. See src/features/calendar/calendarPrivacy.ts.
+  calendarPrivacy?: 'busy-only' | 'details';
   createdAt: Timestamp;
   updatedAt: Timestamp;
 };
