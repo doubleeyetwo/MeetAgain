@@ -3,6 +3,7 @@ import type { CalendarStackParamList } from '@/navigation/types';
 import { colors } from '@/theme';
 import { CalendarDataProvider, CalendarViewScreen } from '@/features/calendar/screens/CalendarViewScreen';
 import { DayViewScreen } from '@/features/calendar/screens/DayViewScreen';
+import { PastEventScreen } from '@/features/events/screens/PastEventScreen';
 
 const Stack = createNativeStackNavigator<CalendarStackParamList>();
 
@@ -18,6 +19,7 @@ export function CalendarNavigator() {
       >
         <Stack.Screen name="CalendarHome" component={CalendarViewScreen} />
         <Stack.Screen name="DayView" component={DayViewScreen} />
+        <Stack.Screen name="PastEvent" component={PastEventScreen} />
       </Stack.Navigator>
     </CalendarDataProvider>
   );

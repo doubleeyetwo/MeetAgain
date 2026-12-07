@@ -31,12 +31,12 @@ import {
   fetchMemories,
   Memory,
 } from '@/features/events/pastEventService';
-import type { MessagesStackParamList, ProfileStackParamList } from '@/navigation/types';
+import type { CalendarStackParamList, MessagesStackParamList, ProfileStackParamList } from '@/navigation/types';
 import { colors, fontFamily, gradientDirection, gradients, spacing, text } from '@/theme';
 import type { MeetEvent } from '@/types/models';
 
-// Opened from a past-event tile on either profile screen, so it lives in both stacks.
 type Props =
+  | NativeStackScreenProps<CalendarStackParamList, 'PastEvent'>
   | NativeStackScreenProps<ProfileStackParamList, 'PastEvent'>
   | NativeStackScreenProps<MessagesStackParamList, 'PastEvent'>;
 

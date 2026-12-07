@@ -128,7 +128,12 @@ export function DayViewScreen({ navigation, route }: Props) {
     if (navigation.canGoBack()) navigation.goBack();
     else navigation.navigate('CalendarHome');
   };
-  const openEvent = (eventId: string) => {
+  const openEvent = ({ eventId, end }: DayPlan) => {
+    if (!eventId) return;
+    if (end <= Date.now()) {
+      navigation.navigate('PastEvent', { eventId });
+      return;
+    }
     navigation.getParent<NativeStackNavigationProp<AppStackParamList>>()?.navigate('EventDetails', { eventId });
   };
 
@@ -169,7 +174,7 @@ export function DayViewScreen({ navigation, route }: Props) {
     if (plan.location) parts.push(`at ${plan.location}`);
     const ownerNames = friendOwnersOf(plan).map((owner) => owner.name);
     if (ownerNames.length) parts.push(`on ${ownerNames.join(' and ')}'s calendar`);
-    if (plan.eventId) parts.push('opens event details');
+    if (plan.eventId) parts.push('opens event');
     return parts.join(', ');
   };
 
@@ -268,7 +273,7 @@ export function DayViewScreen({ navigation, route }: Props) {
       >
         <Pressable
           disabled={!plan.eventId}
-          onPress={plan.eventId ? () => openEvent(plan.eventId!) : undefined}
+          onPress={() => openEvent(plan)}
           accessibilityRole={plan.eventId ? 'button' : 'text'}
           accessibilityLabel={describePlan(plan, time)}
           style={({ pressed }) => [
@@ -311,7 +316,7 @@ export function DayViewScreen({ navigation, route }: Props) {
       <Pressable
         key={plan.id}
         disabled={!plan.eventId}
-        onPress={plan.eventId ? () => openEvent(plan.eventId!) : undefined}
+        onPress={() => openEvent(plan)}
         accessibilityRole={plan.eventId ? 'button' : 'text'}
         accessibilityLabel={describePlan(plan, time)}
         style={[styles.allDayChip, { backgroundColor: mixColors(plan.color, colors.bg, 0.24), borderLeftColor: plan.color }]}

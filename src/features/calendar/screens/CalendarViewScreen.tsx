@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useState, type PropsWithChildren } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type PropsWithChildren } from 'react';
 import { collection, onSnapshot, query, Timestamp, where } from 'firebase/firestore';
 import { db } from '@/config/firebase';
 import { PanResponder, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
@@ -341,12 +341,18 @@ export function useCalendarData(): CalendarData {
   return data;
 }
 
-export function CalendarViewScreen({ navigation }: Props) {
+export function CalendarViewScreen({ navigation, route }: Props) {
   // Loaded by CalendarDataProvider, which Day View shares.
   const { googleEvents: importedEvents, googleFailed, meetAgainEvents: meetEvents, sharedOwners, sharedLoading } = useCalendarData();
   // The month and selected friends live here. Day View opens on top of this screen without
   // unmounting it, so both are unchanged when the user comes back.
   const [selectedFriends, setSelectedFriends] = useState<ReadonlySet<string>>(() => new Set());
+  const requestedMemberIds = route.params?.memberIds;
+  useEffect(() => {
+    if (!requestedMemberIds) return;
+    setSelectedFriends(new Set(requestedMemberIds));
+    navigation.setParams({ memberIds: undefined });
+  }, [navigation, requestedMemberIds]);
   const friendEvents = useMemo(() => sharedOwners
     .filter((owner) => selectedFriends.has(owner.uid))
     .flatMap((owner) => owner.blocks.map((block, index) => toFriendGridEvent(owner, block, index))), [sharedOwners, selectedFriends]);

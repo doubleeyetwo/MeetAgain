@@ -37,10 +37,11 @@ export type MainTabParamList = {
 };
 
 export type CalendarStackParamList = {
-  CalendarHome: undefined;
+  CalendarHome: { memberIds?: string[] } | undefined;
   // date is a local calendar date (YYYY-MM-DD). memberIds are the friends selected in the
   // "Calendar Shared With" row; your own calendar is always included.
   DayView: { date: string; memberIds: string[] };
+  PastEvent: { eventId: string };
 };
 
 export type MessagesStackParamList = {
