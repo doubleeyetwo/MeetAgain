@@ -32,8 +32,15 @@ export type MainTabParamList = {
   CreateEvent:
     | NavigatorScreenParams<EventCreationStackParamList>
     | undefined;
-  Calendar: undefined;
+  Calendar: NavigatorScreenParams<CalendarStackParamList> | undefined;
   Profile: NavigatorScreenParams<ProfileStackParamList> | undefined;
+};
+
+export type CalendarStackParamList = {
+  CalendarHome: undefined;
+  // date is a local calendar date (YYYY-MM-DD). memberIds are the friends selected in the
+  // "Calendar Shared With" row; your own calendar is always included.
+  DayView: { date: string; memberIds: string[] };
 };
 
 export type MessagesStackParamList = {
