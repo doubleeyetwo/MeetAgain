@@ -18,8 +18,8 @@ import {
 } from './eventChangeNotification.ts';
 
 test('detectChangedScheduleFields identifies date, time, location, and no-op edits', () => {
-  const baseStart = Date.UTC(2026, 11, 5, 18, 0);
-  const baseEnd = Date.UTC(2026, 11, 5, 20, 0);
+  const baseStart = +new Date(2026, 11, 5, 18);
+  const baseEnd = +new Date(2026, 11, 5, 20);
 
   assert.deepEqual(
     detectChangedScheduleFields(
@@ -33,8 +33,8 @@ test('detectChangedScheduleFields identifies date, time, location, and no-op edi
     detectChangedScheduleFields(
       { startAtMs: baseStart, endAtMs: baseEnd, location: 'Cafe A' },
       {
-        startAtMs: Date.UTC(2026, 11, 6, 18, 0),
-        endAtMs: Date.UTC(2026, 11, 6, 20, 0),
+        startAtMs: +new Date(2026, 11, 6, 18),
+        endAtMs: +new Date(2026, 11, 6, 20),
         location: 'Cafe A',
       },
     ),
@@ -45,8 +45,8 @@ test('detectChangedScheduleFields identifies date, time, location, and no-op edi
     detectChangedScheduleFields(
       { startAtMs: baseStart, endAtMs: baseEnd, location: 'Cafe A' },
       {
-        startAtMs: Date.UTC(2026, 11, 5, 19, 0),
-        endAtMs: Date.UTC(2026, 11, 5, 21, 0),
+        startAtMs: +new Date(2026, 11, 5, 19),
+        endAtMs: +new Date(2026, 11, 5, 21),
         location: 'Cafe A',
       },
     ),
@@ -57,13 +57,33 @@ test('detectChangedScheduleFields identifies date, time, location, and no-op edi
     detectChangedScheduleFields(
       { startAtMs: baseStart, endAtMs: baseEnd, location: { name: 'Cafe A' } },
       {
-        startAtMs: Date.UTC(2026, 11, 6, 19, 0),
-        endAtMs: Date.UTC(2026, 11, 6, 21, 0),
+        startAtMs: +new Date(2026, 11, 6, 19),
+        endAtMs: +new Date(2026, 11, 6, 21),
         location: { name: 'Park B' },
       },
     ),
     ['date', 'time', 'location'],
   );
+});
+
+test('an edit crossing UTC midnight on the same local day only reports a time change', () => {
+  const originalZone = process.env.TZ;
+  try {
+    process.env.TZ = 'America/Los_Angeles';
+    const before = { startAtMs: Date.UTC(2026, 11, 10, 23), endAtMs: Date.UTC(2026, 11, 11, 0) };
+    const after = { startAtMs: Date.UTC(2026, 11, 10, 22), endAtMs: Date.UTC(2026, 11, 10, 23) };
+    const changedFields = detectChangedScheduleFields(before, after);
+    assert.deepEqual(changedFields, ['time']);
+    const { body } = formatEventChangePushNotification({ eventTitle: 'Hiking', editorName: 'Lela', changedFields }, after);
+    assert.match(body, /^Lela changed the time for Hiking to /);
+    assert.doesNotMatch(body, /changed the date/);
+
+    const nextDay = { startAtMs: Date.UTC(2026, 11, 11, 22), endAtMs: Date.UTC(2026, 11, 11, 23) };
+    assert.deepEqual(detectChangedScheduleFields(after, nextDay), ['date']);
+  } finally {
+    if (originalZone === undefined) delete process.env.TZ;
+    else process.env.TZ = originalZone;
+  }
 });
 
 test('formatEventChangeNotification names event, editor, and changed fields', () => {

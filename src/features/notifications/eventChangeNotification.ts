@@ -57,12 +57,14 @@ export function normalizeLocation(location: unknown): string | null {
   return null;
 }
 
-function utcDateKey(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
+function localDateKey(ms: number): string {
+  const date = new Date(ms);
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
 }
 
-function utcTimeKey(ms: number): string {
-  return new Date(ms).toISOString().slice(11, 16);
+function localTimeKey(ms: number): number {
+  const date = new Date(ms);
+  return date.getHours() * 60 + date.getMinutes();
 }
 
 /**
@@ -75,13 +77,14 @@ export function detectChangedScheduleFields(
 ): EventScheduleChangeField[] {
   const changed: EventScheduleChangeField[] = [];
 
+  // Match the local calendar and clock used by the push preview.
   const dateChanged =
-    utcDateKey(before.startAtMs) !== utcDateKey(after.startAtMs) ||
-    utcDateKey(before.endAtMs) !== utcDateKey(after.endAtMs);
+    localDateKey(before.startAtMs) !== localDateKey(after.startAtMs) ||
+    localDateKey(before.endAtMs) !== localDateKey(after.endAtMs);
 
   const timeChanged =
-    utcTimeKey(before.startAtMs) !== utcTimeKey(after.startAtMs) ||
-    utcTimeKey(before.endAtMs) !== utcTimeKey(after.endAtMs) ||
+    localTimeKey(before.startAtMs) !== localTimeKey(after.startAtMs) ||
+    localTimeKey(before.endAtMs) !== localTimeKey(after.endAtMs) ||
     (!dateChanged &&
       (before.startAtMs !== after.startAtMs || before.endAtMs !== after.endAtMs));
 
