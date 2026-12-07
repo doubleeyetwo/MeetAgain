@@ -846,7 +846,7 @@ service cloud.firestore {
           && (!event.keys().hasAny(['reminderMinutesBefore'])
             || event.reminderMinutesBefore == null
             || (event.reminderMinutesBefore is int
-              && event.reminderMinutesBefore in [30, 60, 120, 1440]))
+              && event.reminderMinutesBefore in [10, 30, 60, 120, 1440]))
           && event.createdAt == request.time
           && event.updatedAt == request.time;
       }
@@ -1098,7 +1098,7 @@ service cloud.firestore {
             || !data.keys().hasAny(['reminderMinutesBefore'])
             || data.reminderMinutesBefore == null
             || (data.reminderMinutesBefore is int
-              && data.reminderMinutesBefore in [30, 60, 120, 1440]))
+              && data.reminderMinutesBefore in [10, 30, 60, 120, 1440]))
           && data.startAt is timestamp
           && data.endAt is timestamp
           && data.endAt > data.startAt;

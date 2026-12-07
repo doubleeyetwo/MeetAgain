@@ -47,6 +47,7 @@ test('plans one reminder at the configured offset before the event starts', () =
 
 test('each reminder offset lands at its own trigger time', () => {
   for (const [offset, expected] of [
+    [10, START - 10 * MINUTE],
     [30, START - 30 * MINUTE],
     [60, START - 60 * MINUTE],
     [120, START - 120 * MINUTE],
@@ -93,16 +94,20 @@ test('declined, reminder-less, and already-due events are left unplanned', () =>
   for (const event of cases) {
     assert.deepEqual(planEventReminders({ events: [event], remindersEnabled: true, nowMs: NOW }), []);
   }
+});
 
-  // Not answering yet still counts as attending, the same way Home shows it.
-  assert.equal(
-    planEventReminders({
-      events: [attendingEvent({ rsvpStatus: undefined })],
-      remindersEnabled: true,
-      nowMs: NOW,
-    }).length,
-    1,
-  );
+test('an invitee who never RSVPs is not reminded', () => {
+  for (const rsvpStatus of [undefined, null, 'pending']) {
+    assert.deepEqual(
+      planEventReminders({
+        events: [attendingEvent({ rsvpStatus })],
+        remindersEnabled: true,
+        nowMs: NOW,
+      }),
+      [],
+      `rsvpStatus ${String(rsvpStatus)} must not plan a reminder`,
+    );
+  }
 });
 
 test('a moved start time cancels the old reminder and schedules the new one', () => {
@@ -125,16 +130,49 @@ test('a moved start time cancels the old reminder and schedules the new one', ()
 });
 
 test('un-RSVPing cancels the reminder and schedules nothing', () => {
-  const scheduled = [{ identifier: 'eventReminder_event1', triggerAtMs: START - 60 * MINUTE }];
+  // Declining writes 'no'; pressing an existing 'yes' again writes 'pending'.
+  // Both take back the acceptance, so both have to cancel.
+  for (const rsvpStatus of ['no', 'pending']) {
+    const scheduled = [{ identifier: 'eventReminder_event1', triggerAtMs: START - 60 * MINUTE }];
+    const planned = planEventReminders({
+      events: [attendingEvent({ rsvpStatus })],
+      remindersEnabled: true,
+      nowMs: NOW,
+    });
+
+    const diff = diffReminders(planned, scheduled);
+    assert.deepEqual(diff.toCancel, ['eventReminder_event1'], `${rsvpStatus} must cancel`);
+    assert.deepEqual(diff.toSchedule, []);
+  }
+});
+
+test('re-RSVPing after un-RSVPing schedules the reminder again', () => {
   const planned = planEventReminders({
-    events: [attendingEvent({ rsvpStatus: 'no' })],
+    events: [attendingEvent({ rsvpStatus: 'yes' })],
     remindersEnabled: true,
     nowMs: NOW,
   });
 
-  const diff = diffReminders(planned, scheduled);
-  assert.deepEqual(diff.toCancel, ['eventReminder_event1']);
-  assert.deepEqual(diff.toSchedule, []);
+  const diff = diffReminders(planned, []);
+  assert.deepEqual(diff.toCancel, []);
+  assert.equal(diff.toSchedule.length, 1);
+  assert.equal(diff.toSchedule[0].triggerAtMs, START - 60 * MINUTE);
+});
+
+test('only the accepted invitee of a shared event is reminded', () => {
+  // One snapshot, one device at a time: the same event reminds the user who
+  // said yes and nobody else.
+  const forStatus = (rsvpStatus) =>
+    planEventReminders({
+      events: [attendingEvent({ rsvpStatus })],
+      remindersEnabled: true,
+      nowMs: NOW,
+    }).length;
+
+  assert.equal(forStatus('yes'), 1);
+  assert.equal(forStatus('pending'), 0);
+  assert.equal(forStatus('no'), 0);
+  assert.equal(forStatus(undefined), 0);
 });
 
 test('an unchanged reminder is neither cancelled nor rescheduled', () => {
@@ -166,6 +204,7 @@ test('reminder bodies name when and where, falling back when there is no locatio
 
 test('offsets read the way the reminder dropdown words them', () => {
   assert.equal(humanizeReminderOffset(1), '1 minute');
+  assert.equal(humanizeReminderOffset(10), '10 minutes');
   assert.equal(humanizeReminderOffset(30), '30 minutes');
   assert.equal(humanizeReminderOffset(60), '1 hour');
   assert.equal(humanizeReminderOffset(120), '2 hours');
@@ -187,11 +226,25 @@ test('reminder helpers validate identifiers, offsets, attendance, and locations'
   assert.equal(resolveReminderOffsetMinutes(undefined), null);
 
   assert.equal(isAttendingEvent('yes'), true);
-  assert.equal(isAttendingEvent('pending'), true);
+  assert.equal(isAttendingEvent('pending'), false);
   assert.equal(isAttendingEvent('no'), false);
+  assert.equal(isAttendingEvent(undefined), false);
+  assert.equal(isAttendingEvent(null), false);
 
   assert.equal(formatLocationLabel('  Long Beach  '), 'Long Beach');
   assert.equal(formatLocationLabel({ address: '1250 Bellflower Blvd' }), '1250 Bellflower Blvd');
   assert.equal(formatLocationLabel({}), null);
   assert.equal(formatLocationLabel(42), null);
+});
+
+test('the 10 minute option reads and schedules like the longer ones', () => {
+  const planned = planEventReminders({
+    events: [attendingEvent({ reminderMinutesBefore: 10 })],
+    remindersEnabled: true,
+    nowMs: START - 60 * MINUTE,
+  });
+
+  assert.equal(planned.length, 1);
+  assert.equal(planned[0].triggerAtMs, START - 10 * MINUTE);
+  assert.equal(planned[0].body, 'Starts in 10 minutes at 32225 Blue St. Long Beach');
 });

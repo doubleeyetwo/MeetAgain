@@ -289,3 +289,46 @@ after(async () => {
     await testEnv.cleanup();
   }
 });
+
+test("the reminder offsets the picker offers are accepted, including 10 minutes", async () => {
+  const env = await setup();
+  const alice = env.authenticatedContext("alice").firestore();
+
+  for (const minutes of [10, 30, 60, 120, 1440, null]) {
+    await assertSucceeds(
+      setDoc(doc(alice, "events", `reminder-create-${minutes}`), {
+        ...eventData("alice", ["alice"]),
+        reminderMinutesBefore: minutes,
+      })
+    );
+  }
+
+  for (const minutes of [5, 15, 11, 10.5, "10"]) {
+    await assertFails(
+      setDoc(doc(alice, "events", `reminder-reject-${minutes}`), {
+        ...eventData("alice", ["alice"]),
+        reminderMinutesBefore: minutes,
+      })
+    );
+  }
+});
+
+test("the creator can switch an upcoming event to the 10 minute reminder", async () => {
+  const env = await setup();
+  const eventId = "reminder-switch-to-ten";
+  const now = Date.now();
+
+  await env.withSecurityRulesDisabled((context) =>
+    setDoc(doc(context.firestore(), "events", eventId), {
+      ...eventData("alice", ["alice", "bob"], "reminder-group"),
+      startAt: Timestamp.fromMillis(now + 2 * 60 * 60 * 1000),
+      endAt: Timestamp.fromMillis(now + 3 * 60 * 60 * 1000),
+      reminderMinutesBefore: 30,
+    })
+  );
+
+  const event = doc(env.authenticatedContext("alice").firestore(), "events", eventId);
+  await assertFails(updateDoc(event, { reminderMinutesBefore: 5, updatedAt: serverTimestamp() }));
+  await assertSucceeds(updateDoc(event, { reminderMinutesBefore: 10, updatedAt: serverTimestamp() }));
+  assert.equal((await getDoc(event)).data().reminderMinutesBefore, 10);
+});

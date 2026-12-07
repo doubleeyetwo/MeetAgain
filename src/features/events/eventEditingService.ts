@@ -602,7 +602,7 @@ export async function saveEventDetails(
     }
 
     if (update.reminderMinutesBefore !== undefined) {
-      const validReminders = [30, 60, 120, 1440];
+      const validReminders = [10, 30, 60, 120, 1440];
       if (
         update.reminderMinutesBefore !== null &&
         (typeof update.reminderMinutesBefore !== 'number' ||

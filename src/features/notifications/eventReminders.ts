@@ -52,12 +52,14 @@ export function resolveReminderOffsetMinutes(value: unknown): number | null {
 }
 
 /**
- * A user counts as attending until they explicitly decline, which matches how
- * Home decides whether to show the event at all. Declining is the un-RSVP that
- * cancels a scheduled reminder.
+ * Only an explicit 'yes' counts as attending. An absent RSVP and 'pending' both
+ * mean the user has not accepted, so neither gets a reminder: 'pending' is what
+ * the details screen writes when someone un-RSVPs by pressing their own answer
+ * again. This is deliberately stricter than Home's visibility filter, which only
+ * hides events you declined.
  */
 export function isAttendingEvent(rsvpStatus: unknown): boolean {
-  return rsvpStatus !== 'no';
+  return rsvpStatus === 'yes';
 }
 
 export function computeReminderTriggerMs(
