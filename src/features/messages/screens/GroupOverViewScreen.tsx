@@ -8,6 +8,9 @@ import { db } from '@/config/firebase';
 import { useAuth } from '@/features/auth/AuthContext';
 import type { Group } from '@/features/messages/groups';
 import { ScreenHeader } from '@/components/ScreenHeader';
+import { eventAlert } from '@/features/events/eventAlert';
+import { updateEventRSVP, type RSVPStatus } from '@/features/events/eventRsvpService';
+import { UpcomingEventCard, type UpcomingEvent } from '@/features/home/components/UpcomingEventCard';
 import { colors, text } from '@/theme';
 import { watchGroup } from '@/features/messages/groups';
 
@@ -22,8 +25,9 @@ export function GroupOverviewScreen({ navigation, route }: Props) {
   const [group, setGroup] = useState<Group | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [events, setEvents] = useState<{ id: string; title: string; startAt: Date }[] | null>(null);
+  const [events, setEvents] = useState<UpcomingEvent[] | null>(null);
   const [eventsError, setEventsError] = useState(false);
+  const [pendingRSVPs, setPendingRSVPs] = useState<string[]>([]);
 
   useEffect(() => {
     setEvents(null);
@@ -38,16 +42,45 @@ export function GroupOverviewScreen({ navigation, route }: Props) {
     );
     return onSnapshot(groupEvents, (snapshot) => {
       const now = Date.now();
-      const upcoming = snapshot.docs.flatMap((event) => {
+      const upcoming = snapshot.docs.flatMap((event): UpcomingEvent[] => {
         const data = event.data();
         const startAt = data.startAt?.toDate?.();
-        if (!startAt || !(data.endAt?.toMillis?.() > now) || data.status === 'cancelled') return [];
-        return [{ id: event.id, title: data.title ?? 'Untitled Event', startAt }];
+        const endAt = data.endAt?.toDate?.();
+        if (!startAt || !endAt || !(endAt.getTime() > now) || data.status === 'cancelled') return [];
+        const participantIds = Array.isArray(data.participantIds) ? data.participantIds : [];
+        const attendeeCount = participantIds.filter((id: string) => data.rsvps?.[id] === 'yes').length;
+        const location = typeof data.location === 'string'
+          ? data.location
+          : (data.location?.name ?? data.location?.address ?? '');
+        return [{
+          id: event.id,
+          title: data.title ?? 'Untitled Event',
+          category: data.category ?? 'Other',
+          startAt,
+          endAt,
+          location,
+          eventPhoto: data.photoURL ?? null,
+          attendeeCount,
+          rsvpStatus: (data.rsvps?.[uid] as RSVPStatus | undefined) ?? null,
+        }];
       });
       setEvents(upcoming.sort((a, b) => a.startAt.getTime() - b.startAt.getTime()));
       setEventsError(false);
     }, () => setEventsError(true));
   }, [groupId, uid]);
+
+  const handleRSVP = async (event: UpcomingEvent, status: RSVPStatus) => {
+    if (!uid || pendingRSVPs.includes(event.id)) return;
+    const nextStatus: RSVPStatus = event.rsvpStatus === status ? 'pending' : status;
+    setPendingRSVPs((previous) => [...previous, event.id]);
+    try {
+      await updateEventRSVP(event.id, uid, nextStatus);
+    } catch {
+      eventAlert('Unable to Update RSVP', 'Your response could not be saved. Please try again.');
+    } finally {
+      setPendingRSVPs((previous) => previous.filter((id) => id !== event.id));
+    }
+  };
 
   useEffect(() => {
     // Clear the previous group's data before starting a new subscription.
@@ -133,16 +166,15 @@ export function GroupOverviewScreen({ navigation, route }: Props) {
               ) : events.length === 0 ? (
                 <Text style={styles.emptyText}>No upcoming events.</Text>
               ) : events.map((event) => (
-                <Pressable
+                <UpcomingEventCard
                   key={event.id}
-                  accessibilityRole="button"
-                  style={styles.control}
-                  onPress={() => navigation.getParent<NativeStackNavigationProp<AppStackParamList>>()
-                    ?.navigate('EventDetails', { eventId: event.id })}
-                >
-                  <Text style={styles.body}>{event.title}</Text>
-                  <Text style={styles.emptyText}>{event.startAt.toLocaleString()}</Text>
-                </Pressable>
+                  event={event}
+                  rsvpBusy={pendingRSVPs.includes(event.id)}
+                  onPress={(selectedEvent) => navigation.getParent<NativeStackNavigationProp<AppStackParamList>>()
+                    ?.navigate('EventDetails', { eventId: selectedEvent.id })}
+                  onRSVP={(selectedEvent) => void handleRSVP(selectedEvent, 'yes')}
+                  onDecline={(selectedEvent) => void handleRSVP(selectedEvent, 'no')}
+                />
               ))}
             </View>
           </View>
@@ -179,6 +211,6 @@ const styles = StyleSheet.create({
   },
   control: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, marginTop: 12, borderRadius: 12, backgroundColor: colors.cardDarker },
   events: { alignItems: 'center', width: '100%', marginTop: 28 },
-  sectionTitle: { ...text.title, color: colors.white, textAlign: 'center' },
+  sectionTitle: { ...text.title, color: colors.white, textAlign: 'center', marginBottom: 14 },
   emptyText: { ...text.body, color: colors.white, opacity: 0.65, textAlign: 'center', marginTop: 16 },
 });
