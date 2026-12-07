@@ -51,6 +51,7 @@ type SavedEvent = {
 };
 
 const REMINDER_OPTIONS: { label: string; minutes: number | null }[] = [
+  { label: '10 minutes before', minutes: 10 },
   { label: '30 minutes before', minutes: 30 },
   { label: '1 hour before', minutes: 60 },
   { label: '2 hours before', minutes: 120 },
@@ -430,6 +431,7 @@ const handleSave = async () => {
 
   const reminderLabel = (() => {
     switch (event?.reminderMinutesBefore) {
+      case 10: return '10 minutes before';
       case 30: return '30 minutes before';
       case 60: return '1 hour before';
       case 120: return '2 hours before';
