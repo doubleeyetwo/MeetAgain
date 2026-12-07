@@ -18,14 +18,16 @@ export async function saveMessageWithHistory(params: {
   type: 'direct_message' | 'group_message' | 'group_poll';
   recipients: readonly string[];
   poll?: { ref: DocumentReference; data: DocumentData };
+  conversationUpdate?: { ref: DocumentReference; data: DocumentData };
 }): Promise<void> {
-  const { message, data, conversationId, type, recipients, poll } = params;
+  const { message, data, conversationId, type, recipients, poll, conversationUpdate } = params;
   const senderId = data.senderId;
   const eligible = [...new Set(recipients)].filter(uid => uid && uid !== senderId && !uid.includes('/'));
   const sourceBatch = () => {
     const batch = writeBatch(db);
     if (poll) batch.set(poll.ref, poll.data);
     batch.set(message, data);
+    if (conversationUpdate) batch.update(conversationUpdate.ref, conversationUpdate.data);
     return batch;
   };
   if (!eligible.length) return sourceBatch().commit();

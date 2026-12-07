@@ -98,6 +98,7 @@ function loadPolls(commit = async () => { throw new Error('unexpected write'); }
         const writes = [];
         return {
           set: (ref, data) => writes.push({ path: ref.path, data }),
+          update: (ref, data) => writes.push({ path: ref.path, data }),
           commit: () => commit(JSON.parse(JSON.stringify(writes))),
         };
       },
@@ -305,6 +306,17 @@ test('sendGroupPoll commits the timed poll, trimmed chat message, and recipient 
     path: 'groups/group1/messages/poll1',
     data: { senderId: 'alice', type: 'poll', question: 'Party Theme', options: ['Masquerade', 'Great Gatsby'], createdAt: { serverTimestamp: true } },
   }, {
+    path: 'groups/group1',
+    data: {
+      lastMessage: {
+        messageId: 'poll1',
+        senderId: 'alice',
+        kind: 'poll',
+        text: 'Party Theme',
+        createdAt: { serverTimestamp: true },
+      },
+    },
+  }, {
     path: 'notifications/group_poll_group1_poll1_bob',
     data: {
       type: 'group_poll', senderId: 'alice', recipientId: 'bob', conversationId: 'group1', messageId: 'poll1',
@@ -314,7 +326,7 @@ test('sendGroupPoll commits the timed poll, trimmed chat message, and recipient 
 
   await assert.rejects(polls.sendGroupPoll('group1', 'alice', 'Party Theme', ['Only one'], 24), /at least 2 answers/);
   await assert.rejects(polls.sendGroupPoll('group1', 'alice', ' ', ['A', 'B'], 24), /Add a question/);
-  assert.equal(writes.length, 3);
+  assert.equal(writes.length, 4);
 });
 
 test('a posted poll renders as a Time to Vote card with its question and choices', () => {
