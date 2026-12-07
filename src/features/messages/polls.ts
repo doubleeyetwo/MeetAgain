@@ -1,9 +1,11 @@
 import {
   collection,
   doc,
+  getDoc,
   onSnapshot,
   serverTimestamp,
   updateDoc,
+  writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
 import { db } from '@/config/firebase';
@@ -153,10 +155,74 @@ export async function castPollVote(
   if (!Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex >= MAX_POLL_OPTIONS) {
     throw new Error('Choose one of the answers.');
   }
-  // Votes are keyed by user ID, so voting again replaces that user's earlier choice.
-  await updateDoc(doc(db, 'groups', groupId, 'polls', pollId), {
-    [`votes.${voterId}`]: optionIndex,
+  const pollRef = doc(db, 'groups', groupId, 'polls', pollId);
+  const groupRef = doc(db, 'groups', groupId);
+  const vote = { [`votes.${voterId}`]: optionIndex };
+  let pollSnapshot;
+  try {
+    // A lightweight read lets repeat votes and creator votes use the original
+    // update path, which can queue locally while a device is offline.
+    pollSnapshot = await getDoc(pollRef);
+  } catch (error) {
+    // If a server read is unavailable, keep the prior offline vote behavior;
+    // the queued update will still be checked against the authoritative rules.
+    const code = (error as { code?: string })?.code;
+    if (code !== 'unavailable') throw error;
+    await updateDoc(pollRef, vote);
+    return;
+  }
+
+  const poll = pollSnapshot.data();
+  const votes = poll?.votes && typeof poll.votes === 'object' ? poll.votes as Record<string, unknown> : {};
+  const alreadyVoted = Object.hasOwn(votes, voterId);
+  if (alreadyVoted || poll?.createdBy === voterId) {
+    await updateDoc(pollRef, vote);
+    return;
+  }
+
+  let groupSnapshot;
+  try {
+    groupSnapshot = await getDoc(groupRef);
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (code !== 'unavailable') throw error;
+    await updateDoc(pollRef, vote);
+    return;
+  }
+  const members = groupSnapshot.data()?.memberIds;
+  const recipientId = poll?.createdBy;
+  if (!groupSnapshot.exists() || typeof recipientId !== 'string' || !Array.isArray(members)
+    || !members.includes(voterId) || !members.includes(recipientId)) {
+    await updateDoc(pollRef, vote);
+    return;
+  }
+
+  // Length prefixes make this deterministic ID unambiguous even when any
+  // component itself contains underscores.
+  const historyId = `groupPollVote_${groupId.length}_${groupId}_${pollId.length}_${pollId}_${voterId.length}_${voterId}`;
+  const batch = writeBatch(db);
+  batch.update(pollRef, vote);
+  batch.set(doc(db, 'notifications', historyId), {
+    type: 'group_poll_vote',
+    senderId: voterId,
+    recipientId,
+    conversationId: groupId,
+    pollId,
+    title: 'Poll vote',
+    body: 'A member voted in a poll.',
+    createdAt: serverTimestamp(),
   });
+  try {
+    await batch.commit();
+  } catch (error) {
+    // Older deployed rules can reject the history write while still allowing
+    // the vote. Retrying vote-only preserves that existing behavior.
+    const code = (error as { code?: string })?.code;
+    if (!['permission-denied', 'invalid-argument', 'failed-precondition', 'resource-exhausted'].includes(code ?? '')) {
+      throw error;
+    }
+    await updateDoc(pollRef, vote);
+  }
 }
 
 export async function endPoll(groupId: string, pollId: string): Promise<void> {

@@ -5,16 +5,22 @@ import harness from '../../../../scripts/events/screenHarness.cjs';
 
 test('a history row opens its destination on the first tap and the last dismissal shows the empty state', async () => {
   let publish;
+  let dismissRecords = async () => publish([]);
   let hook = 0;
   const slots = [];
   const effects = [];
   const calls = [];
   const database = {};
   const { openNotificationRoute } = harness.loadModule('src/features/notifications/notificationNavigation.ts');
+  const formatter = harness.loadModule('src/features/notifications/eventChangeNotification.ts');
+  const { groupNotificationHistory, describeGroupedNotification } = harness.loadModule('src/features/notifications/notificationHistory.ts', {
+    modules: { 'firebase/firestore': {}, '@/data/firestorePaths': {}, './eventChangeNotification': formatter },
+  });
   const row = harness.host('NotificationRow');
   const { NotificationsScreen } = harness.loadScreen('src/features/notifications/screens/NotificationsScreen.tsx', {
     react: {
       useRef: current => slots[hook++] ??= { current },
+      useMemo: compute => compute(),
       useState: initial => {
         const slot = hook++;
         if (!(slot in slots)) slots[slot] = initial;
@@ -32,9 +38,10 @@ test('a history row opens its destination on the first tap and the last dismissa
       getParent: () => ({ navigate: (...args) => calls.push(args) }),
     }) },
     'firebase/firestore': {
-      doc: (_, collection, id) => ({ collection, id }),
+      doc: (parent, collection, id) => ({ parent, collection, id }),
       getDoc: async ({ id }) => ({ data: () => ({ spencer: { displayName: 'Spencer' }, canelo: { displayName: 'Canelo' } })[id] }),
       getDocFromServer: async ({ collection, id }) => {
+        if (collection === 'polls' && id === 'supplies') return { data: () => ({ question: 'What should we bring?' }) };
         if (collection === 'events') {
           if (id === 'removed') throw new Error('permission-denied');
           return { data: () => ({ title: 'Hiking', creatorId: id === 'trip' ? 'canelo' : 'unknown' }) };
@@ -45,7 +52,7 @@ test('a history row opens its destination on the first tap and the last dismissa
       },
     },
     '../notificationNavigation': { openNotificationRoute },
-    '../eventChangeNotification': harness.loadModule('src/features/notifications/eventChangeNotification.ts'),
+    '../eventChangeNotification': formatter,
     '../components/NotificationRow': { NotificationRow: row },
     '../notificationHistory': {
       subscribeToNotificationHistory: (_, uid, receive) => {
@@ -53,7 +60,9 @@ test('a history row opens its destination on the first tap and the last dismissa
         publish = receive;
         return () => {};
       },
-      deleteNotificationFromHistory: async () => publish([]),
+      deleteNotificationsFromHistory: (_, ids) => dismissRecords(ids),
+      groupNotificationHistory,
+      describeGroupedNotification,
     },
   });
   const child = NotificationsScreen({ active: true, openRow: null, onOpenRowChange() {} });
@@ -125,4 +134,42 @@ test('a history row opens its destination on the first tap and the last dismissa
   assert.equal(await resolveAssignmentCopy(), 'You were assigned a task for Hiking.');
   publish([assignment('item', 'removed')]);
   assert.equal(await resolveAssignmentCopy(), 'You were assigned an item.');
+
+  const message = (id, kind, conversationId) => ({ id, category: kind, senderId: 'spencer',
+    target: { kind, conversationId }, description: 'You received a new message.' });
+  for (const [kind, targetId] of [['direct_message', 'alice_spencer'], ['group_message', 'camping']]) {
+    const records = [message('photo', kind, targetId), message('text', kind, targetId)];
+    publish(records);
+    const grouped = harness.findByType(render(), row).props;
+    assert.equal(grouped.grouped, true);
+    grouped.onOpen();
+    await new Promise(resolve => setImmediate(resolve));
+    const destination = calls.at(-1)[1].params.params;
+    assert.equal(destination.directConversationId ?? destination.groupId, targetId);
+    dismissRecords = async ids => {
+      assert.deepEqual(Array.from(ids), ['photo', 'text']);
+      publish([message('new-photo', kind, targetId)]);
+    };
+    assert.equal(await grouped.onDismiss(), true);
+    assert.deepEqual(Array.from(harness.findByType(render(), row).props.notification.records, record => record.id), ['new-photo']);
+  }
+
+  const vote = id => ({ id, category: 'group_poll_vote', senderId: 'spencer', pollId: 'supplies',
+    target: { kind: 'group_message', conversationId: 'camping' }, description: 'A member voted in a poll.' });
+  publish([vote('vote')]);
+  effects.length = 0;
+  render();
+  effects[4]();
+  await new Promise(resolve => setImmediate(resolve));
+  const poll = harness.findByType(render(), row).props;
+  assert.equal(poll.notification.description, 'Spencer voted on your poll "What should we bring?"');
+  poll.onOpen();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.at(-1)[1].params.params.groupId, 'camping');
+  dismissRecords = async ids => {
+    assert.deepEqual(Array.from(ids), ['vote']);
+    publish([]);
+  };
+  assert.equal(await poll.onDismiss(), true);
+  assert.ok(harness.visibleText(render()).includes("You're all caught up!"));
 });

@@ -157,13 +157,79 @@ test('a rejected delete can restore the row through the next Firestore snapshot'
   assert.deepEqual(history, [['denied'], [], ['denied']]);
 });
 
+test('groups messages and distinct poll voters by their own sources, keeping the latest timestamp and global order', () => {
+  const { subscribeToNotificationHistory, groupNotificationHistory, describeGroupedNotification, db, listeners } = setup();
+  const message = (id, type, conversationId, senderId, second, extra = {}) =>
+    event(id, { type, conversationId, senderId, createdAt: new Timestamp(second, 0), ...extra });
+  let rows;
+  subscribeToNotificationHistory(db, 'alice', history => { rows = groupNotificationHistory(history); }, assert.fail);
+  const history = [
+    message('text', 'group_message', 'weekend', 'ryan', 1),
+    message('photo', 'group_message', 'weekend', 'blake', 12),
+    message('dm1', 'direct_message', 'weekend', 'ryan', 8),
+    message('dm2', 'direct_message', 'weekend', 'ryan', 9),
+    message('vote1', 'group_poll_vote', 'weekend', 'ryan', 6, { pollId: 'supplies' }),
+    message('vote2', 'group_poll_vote', 'weekend', 'blake', 10, { pollId: 'supplies' }),
+    message('duplicate', 'group_poll_vote', 'weekend', 'blake', 7, { pollId: 'supplies' }),
+    message('vote3', 'group_poll_vote', 'weekend', 'ryan', 4, { pollId: 'time' }),
+    message('other-vote', 'group_poll_vote', 'camping', 'blake', 3, { pollId: 'supplies' }),
+    message('poll-created', 'group_poll', 'weekend', 'ryan', 13),
+    message('other-group', 'group_message', 'camping', 'ryan', 11),
+    message('event', 'event', undefined, undefined, 5),
+  ];
+  listeners[0].next({ docs: history });
+  assert.deepEqual(Array.from(rows, row => row.id), [
+    'poll-created', 'group_message/weekend', 'group_message/camping', 'group_poll_vote/weekend/supplies',
+    'direct_message/weekend', 'event', 'group_poll_vote/weekend/time', 'group_poll_vote/camping/supplies',
+  ]);
+  const format = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  assert.equal(rows[1].timestamp, format.format(new Date(12000)));
+  assert.deepEqual(Array.from(rows[1].records, row => row.id), ['photo', 'text']);
+  assert.equal(rows[3].records.length, 3);
+  assert.equal(describeGroupedNotification(rows[3], {}, 'What should we bring?'), '2 people voted on your poll "What should we bring?"');
+  assert.equal(describeGroupedNotification(rows[6], { ryan: 'Ryan' }), 'Ryan voted on your poll');
+  // An arriving message moves its existing row to the top with the new timestamp.
+  listeners[0].next({ docs: [...history, message('new', 'group_message', 'weekend', 'ryan', 60)] });
+  assert.equal(rows[0].id, 'group_message/weekend');
+  assert.equal(rows[0].timestamp, format.format(new Date(60000)));
+  assert.equal(rows[0].records.length, 3);
+});
+
+test('uses named groups or unique sender first names and caps message and voter counts', () => {
+  const { describeGroupedNotification } = setup();
+  const names = { r: 'Ryan West', b: 'Blake Diaz', s: 'Spencer Li', d: 'Drew Bell', r2: 'Ryan Smith' };
+  const describe = (category, senders, label) => describeGroupedNotification({ category,
+    description: 'You received a new message.', records: senders.map(senderId => ({ senderId })),
+  }, names, label);
+  assert.equal(describe('group_message', ['r'], 'Weekend Crew'), '1 new message from Weekend Crew.');
+  assert.equal(describe('group_message', ['r', 'b'], 'Weekend Crew'), '2 new messages from Weekend Crew.');
+  assert.equal(describe('group_message', Array(11).fill('r'), 'Weekend Crew'), '10+ new messages from Weekend Crew.');
+  assert.equal(describe('group_message', ['r', 'b', 's', 'r', 'r2'], 'Group12'), '5 new messages from Ryan, Blake, Spencer.');
+  assert.equal(describe('group_message', ['r', 'b', 's', 'd', 'b', 'd', 'b', 'r']), '8 new messages from Ryan, Blake, ...');
+  assert.equal(describe('group_message', ['missing']), '1 new message from your group.');
+  assert.equal(describe('direct_message', ['r']), 'Ryan West sent you a message.');
+  assert.equal(describe('direct_message', ['r', 'r', 'r', 'r']), '4 new messages from Ryan West.');
+  assert.equal(describe('direct_message', Array(11).fill('r')), '10+ new messages from Ryan West.');
+  assert.equal(describe('direct_message', ['missing']), 'You received a new message.');
+  assert.equal(describe('group_poll_vote', Array.from({ length: 11 }, (_, index) => `voter${index}`), 'Where next?'), '10+ people voted on your poll "Where next?"');
+});
+
+test('a partial grouped delete attempts every captured record and excludes later arrivals', async () => {
+  const { deleteNotificationsFromHistory, db, deletes, denied } = setup();
+  const visibleAtSwipe = ['old-photo', 'denied', 'old-text'];
+  await assert.rejects(deleteNotificationsFromHistory(db, visibleAtSwipe), error => error === denied);
+  assert.deepEqual(deletes.map(({ id }) => id), visibleAtSwipe);
+});
+
 test('a mounted row springs closed after a failed dismissal and can be dismissed again', async () => {
   const targets = [];
+  const refs = [];
+  let hook = 0;
   let finishSwipe;
   const { NotificationRow } = harness.loadScreen('src/features/notifications/components/NotificationRow.tsx', {
     react: {
       useEffect: run => run(),
-      useRef: current => ({ current }),
+      useRef: current => refs[hook++] ??= { current },
     },
     'react-native': {
       Animated: {
@@ -188,13 +254,14 @@ test('a mounted row springs closed after a failed dismissal and can be dismissed
   let attempts = 0;
   let navigations = 0;
   let closed = false;
-  const row = NotificationRow({
+  const props = {
     notification: { id: '1', category: 'invitation', description: 'Camping Trip', timestamp: 'Today' },
     open: true,
     onOpenChange: next => { closed = !next; },
     onDismiss: async () => ++attempts === 2,
     onOpen: () => { navigations++; },
-  });
+  };
+  const row = NotificationRow(props);
   row.props.onLayout({ nativeEvent: { layout: { width: 320 } } });
   const deleteButton = row.props.children[0].props.children;
   const gesture = row.props.children[1].props;
@@ -213,4 +280,16 @@ test('a mounted row springs closed after a failed dismissal and can be dismissed
   assert.deepEqual(targets, [-72, -320, 0, -320]);
   assert.equal(attempts, 2);
   assert.equal(navigations, 0);
+
+  // A snapshot can re-render the same group during the gesture. Its incoming
+  // record must stay visible after the original swipe completes.
+  gesture.onTouchStart();
+  let newRecordDismissed = false;
+  hook = 0;
+  const updated = NotificationRow({ ...props, grouped: true, onDismiss: async () => { newRecordDismissed = true; return true; } });
+  updated.props.children[1].props.onPanResponderRelease(null, { dx: -220 });
+  await finishSwipe({ finished: true });
+  assert.equal(attempts, 3);
+  assert.equal(newRecordDismissed, false);
+  assert.equal(targets.at(-1), 0);
 });
