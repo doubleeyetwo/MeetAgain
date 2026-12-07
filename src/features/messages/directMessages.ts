@@ -6,14 +6,13 @@ import {
   query,
   orderBy,
   limit,
-  writeBatch,
   collection,
   serverTimestamp,
   doc,
   getDoc,
 } from 'firebase/firestore';
 import { db } from '@/config/firebase';
-import { notifyDirectMessage } from '@/features/notifications/notificationDispatcher';
+import { notifyDirectMessage, saveMessageWithHistory } from '@/features/notifications/notificationDispatcher';
 
 export async function sendDirectMessage(
   conversationId: string,
@@ -59,20 +58,27 @@ export async function sendDirectMessage(
   }
 
   const messageRef = doc(messagesRef);
-  const batch = writeBatch(db);
   const createdAt = serverTimestamp();
 
   // Rules repeat the sender and friendship checks when the write commits.
-  batch.set(messageRef, {
-    senderId: senderId,
-    text: trimmedText,
-    ...(imageDataUrl ? { imageDataUrl } : {}),
-    createdAt,
+  await saveMessageWithHistory({
+    message: messageRef,
+    conversationId,
+    type: 'direct_message',
+    recipients: (friendship.memberIds as string[]).filter(uid => uid !== senderId),
+    data: {
+      senderId,
+      text: trimmedText,
+      ...(imageDataUrl ? { imageDataUrl } : {}),
+      createdAt,
+    },
+    conversationUpdate: {
+      ref: conversationRef,
+      data: {
+        lastMessage: { messageId: messageRef.id, senderId, text: trimmedText, createdAt },
+      },
+    },
   });
-  batch.update(conversationRef, {
-    lastMessage: { messageId: messageRef.id, senderId, text: trimmedText, createdAt },
-  });
-  await batch.commit();
 
   void notifyDirectMessage({
     conversationId,

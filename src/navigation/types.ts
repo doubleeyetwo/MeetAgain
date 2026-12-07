@@ -15,7 +15,7 @@ export type AuthStackParamList = {
 
 export type ProfileStackParamList = {
   ProfileHome: undefined;
-  Friends: undefined;
+  Friends: { section: 'incoming' } | undefined;
   EditProfile: undefined;
   Settings: undefined;
   NotificationSettings: undefined;

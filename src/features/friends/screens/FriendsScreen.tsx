@@ -14,7 +14,8 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import type { RouteProp } from '@react-navigation/native';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '@/config/firebase';
 import { collections } from '@/data/firestorePaths';
@@ -31,6 +32,7 @@ type FriendSection = { title: string; data: FriendRow[] };
 
 export function FriendsScreen() {
   const navigation = useNavigation<ProfileNavigation>();
+  const incomingOnly = useRoute<RouteProp<ProfileStackParamList, 'Friends'>>().params?.section === 'incoming';
   const { user } = useAuth();
   const [query, setQuery] = useState('');
   const [relationships, setRelationships] = useState<Friendship[]>([]);
@@ -142,13 +144,13 @@ export function FriendsScreen() {
     const filter = (data: FriendRow[]) => data.filter(matches);
     const result: FriendSection[] = [];
     const matchedFriends = filter(accepted);
-    if (matchedFriends.length) result.push({ title: '', data: matchedFriends });
+    if (!incomingOnly && matchedFriends.length) result.push({ title: '', data: matchedFriends });
     const matchedIncoming = filter(incoming);
     if (matchedIncoming.length) result.push({ title: 'Requests to you', data: matchedIncoming });
     const matchedOutgoing = filter(outgoing);
-    if (matchedOutgoing.length) result.push({ title: 'Sent requests', data: matchedOutgoing });
+    if (!incomingOnly && matchedOutgoing.length) result.push({ title: 'Sent requests', data: matchedOutgoing });
     return result;
-  }, [profiles, query, relationships, user]);
+  }, [incomingOnly, profiles, query, relationships, user]);
 
   const visibleRelationships = dataUserId === user?.uid ? relationships : [];
   const hasRelationships = visibleRelationships.some((item) => item.status === 'accepted' || item.status === 'pending');
@@ -234,7 +236,7 @@ export function FriendsScreen() {
             ListEmptyComponent={(
               <View style={styles.stateContainer}>
                 <Text style={styles.stateText}>
-                  {query.trim() ? 'No friends or requests match your search.' : hasRelationships ? 'No friends or requests found.' : 'Your friends will appear here.'}
+                  {incomingOnly && !query.trim() ? 'No incoming requests.' : query.trim() ? 'No friends or requests match your search.' : hasRelationships ? 'No friends or requests found.' : 'Your friends will appear here.'}
                 </Text>
               </View>
             )}

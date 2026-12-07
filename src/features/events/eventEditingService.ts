@@ -7,6 +7,7 @@ import {
   Timestamp,
   writeBatch,
 } from 'firebase/firestore';
+import type { DocumentData, DocumentReference } from 'firebase/firestore';
 
 import { db } from '@/config/firebase';
 import { collections } from '@/data/firestorePaths';
@@ -14,8 +15,10 @@ import {
   buildEventChangeNotificationId,
   buildExpoPushMessages,
   detectChangedScheduleFields,
+  type EventPushSchedule,
   type EventScheduleChangeField,
   formatEventChangeNotification,
+  formatEventChangePushNotification,
   generateEditId,
   sendExpoPushMessages,
 } from '@/features/notifications/eventChangeNotification';
@@ -42,7 +45,68 @@ type EditableEvent = {
   reminderMinutesBefore?: number | null;
   items?: EventItem[];
   tasks?: EventTask[];
+  updatedAt?: Timestamp;
 };
+
+// Use the source revision to give each recipient at most one record per edit.
+// Rules derive the same revision from the event before the transaction commits.
+function eventRevision(event: EditableEvent) {
+  return event.updatedAt instanceof Timestamp ? String(Math.floor(event.updatedAt.toMillis())) : 'legacy';
+}
+
+export async function withOptionalEventHistory<T>(write: (includeHistory: boolean) => Promise<T>): Promise<{ result: T; historyIncluded: boolean }> {
+  try {
+    return { result: await write(true), historyIncluded: true };
+  } catch (error) {
+    // Retry only a definitive rejection. The original action still goes through
+    // its own rules, and an ambiguous network error cannot duplicate the action.
+    const code = (error as { code?: string })?.code;
+    if (!['permission-denied', 'invalid-argument', 'failed-precondition', 'resource-exhausted'].includes(code ?? '')) throw error;
+    return { result: await write(false), historyIncluded: false };
+  }
+}
+
+export function writeEventAssignmentHistory(
+  writer: { set(ref: DocumentReference, data: DocumentData): unknown },
+  eventId: string,
+  actorId: string,
+  before: EditableEvent | null,
+  items: EventItem[],
+  tasks: EventTask[],
+) {
+  const notified = new Set<string>();
+  const revision = before ? eventRevision(before) : 'new';
+  for (const [list, entries] of [['items', items], ['tasks', tasks]] as const) {
+    const previous = new Map((before?.[list] ?? []).map(entry => [entry.id, entry.assigneeId]));
+    entries.forEach((entry, index) => {
+      const recipientId = entry.assigneeId;
+      if (!recipientId || recipientId === actorId || notified.has(recipientId) || previous.get(entry.id) === recipientId) return;
+      notified.add(recipientId);
+      writer.set(doc(db, collections.notifications, `eventAssignment_${eventId}_${revision}_${recipientId}`), {
+        type: 'event_assignment', eventId, recipientId, list, index,
+        title: 'Event assignment', body: `You were assigned “${entry.name}”.`, createdAt: serverTimestamp(),
+      });
+    });
+  }
+}
+
+export async function deleteEventWithHistory(eventId: string, actorId: string) {
+  const ref = doc(db, collections.events, eventId);
+  await withOptionalEventHistory(includeHistory => runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists()) return;
+    const event = snapshot.data() as EditableEvent;
+    transaction.delete(ref);
+    if (!includeHistory) return;
+    for (const recipientId of new Set(event.participantIds)) {
+      if (!recipientId || recipientId === actorId) continue;
+      transaction.set(doc(db, collections.notifications, `eventCancellation_${eventId}_${recipientId}`), {
+        type: 'event_cancellation', eventId, recipientId,
+        title: 'Event canceled', body: `“${event.title}” was canceled.`, createdAt: serverTimestamp(),
+      });
+    }
+  }));
+}
 
 export type EventDetailsDraft = {
   title?: string;
@@ -89,47 +153,46 @@ function validParticipantEntryChange<
     id: number;
     completed: boolean;
     assigneeId: string | null;
+    price?: number;
   }
 >(
   before: T[],
   after: T[],
-  uid: string
+  uid: string,
+  isItem: boolean,
 ): boolean {
-  if (before.length !== after.length) {
+  if (before.length > after.length) {
     return false;
   }
 
-  return before.every((old, index) => {
+  const highestId = Math.max(-Infinity, ...before.map(entry => entry.id));
+  const validAppends = after.slice(before.length).every((entry, index) => {
+    const priorId = index === 0 ? highestId : after[before.length + index - 1].id;
+    return Number.isSafeInteger(entry.id) && entry.id > priorId
+      && (entry.assigneeId === null || entry.assigneeId === uid);
+  });
+
+  return validAppends && before.every((old, index) => {
     const next = after[index];
 
     if (!next || next.id !== old.id) {
       return false;
     }
 
-    const {
-      assigneeId: oldAssignee,
-      completed: oldCompleted,
-      ...oldRest
-    } = old;
-
-    const {
-      assigneeId: nextAssignee,
-      completed: nextCompleted,
-      ...nextRest
-    } = next;
-
-    if (!same(oldRest, nextRest)) {
+    const unchangedFields = { ...next, assigneeId: old.assigneeId, completed: old.completed };
+    if (isItem) unchangedFields.price = old.price;
+    if (!same(old, unchangedFields)) {
       return false;
     }
 
     const validAssignment =
-      oldAssignee === nextAssignee ||
-      (oldAssignee == null && nextAssignee === uid) ||
-      (oldAssignee === uid && nextAssignee == null);
+      old.assigneeId === next.assigneeId ||
+      (old.assigneeId == null && next.assigneeId === uid) ||
+      (old.assigneeId === uid && next.assigneeId == null);
 
     const validCompletion =
-      typeof oldCompleted === 'boolean' &&
-      typeof nextCompleted === 'boolean';
+      typeof old.completed === 'boolean' &&
+      typeof next.completed === 'boolean';
 
     return validAssignment && validCompletion;
   });
@@ -199,7 +262,7 @@ function assertEditable(
  * - Check or uncheck items and tasks.
  *
  * Participant:
- * - Assign or unassign themselves.
+ * - Add entries, update item prices, and assign or unassign themselves.
  * - Check or uncheck items and tasks.
  *
  * Existing conflict detection is preserved.
@@ -215,7 +278,7 @@ export async function saveEventPlanningDraft(
 
   const ref = doc(db, 'events', eventId);
 
-  await runTransaction(db, async (tx) => {
+  await withOptionalEventHistory(includeHistory => runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
 
     if (!snap.exists()) {
@@ -245,16 +308,16 @@ export async function saveEventPlanningDraft(
       (!validParticipantEntryChange(
         currentItems,
         draft.items,
-        actorId
+        actorId, true,
       ) ||
         !validParticipantEntryChange(
           currentTasks,
           draft.tasks,
-          actorId
+        actorId, false,
         ))
     ) {
       throw new Error(
-        'You may only assign or unassign yourself and check or uncheck items and tasks.'
+        'Participants can add items and tasks, edit prices, manage their own assignments, and update completion.'
       );
     }
 
@@ -267,7 +330,8 @@ export async function saveEventPlanningDraft(
     const update: Record<string, unknown> = {};
 
     if (!same(currentItems, draft.items)) {
-      update.items = draft.items.map(({ id, name, price, completed, assigneeId }) => ({
+      // Participant edits must preserve saved metadata on existing entries.
+      update.items = !isCreator ? draft.items : draft.items.map(({ id, name, price, completed, assigneeId }) => ({
         id,
         name,
         price,
@@ -277,7 +341,7 @@ export async function saveEventPlanningDraft(
     }
 
     if (!same(currentTasks, draft.tasks)) {
-      update.tasks = draft.tasks.map(({ id, name, completed, assigneeId }) => ({
+      update.tasks = !isCreator ? draft.tasks : draft.tasks.map(({ id, name, completed, assigneeId }) => ({
         id,
         name,
         completed,
@@ -293,7 +357,10 @@ export async function saveEventPlanningDraft(
       ...update,
       updatedAt: serverTimestamp(),
     });
-  });
+    if (includeHistory && isCreator) {
+      writeEventAssignmentHistory(tx, eventId, actorId, event, draft.items, draft.tasks);
+    }
+  }));
 }
 
 async function dispatchEventChangeNotifications(
@@ -302,16 +369,19 @@ async function dispatchEventChangeNotifications(
   eventTitle: string,
   participantIds: string[],
   changedFields: EventScheduleChangeField[],
+  previousTitle: string | undefined,
+  schedule: EventPushSchedule,
+  writeLegacyHistory: boolean,
 ): Promise<void> {
   const recipients = participantIds.filter((uid) => uid && uid !== actorId);
-  if (recipients.length === 0 || changedFields.length === 0) return;
+  if (recipients.length === 0) return;
 
   const [editorResult, ...settingsResults] = await Promise.allSettled([
     getDoc(doc(db, collections.publicProfiles, actorId)),
     ...recipients.map((uid) => getDoc(doc(db, collections.notificationSettings, uid))),
   ]);
 
-  let editorName = 'Someone';
+  let editorName: string | undefined;
   if (editorResult.status === 'fulfilled' && editorResult.value.exists()) {
     const profile = editorResult.value.data() as { displayName?: unknown; username?: unknown };
     if (typeof profile.displayName === 'string' && profile.displayName.trim()) {
@@ -321,33 +391,39 @@ async function dispatchEventChangeNotifications(
     }
   }
 
-  const notification = formatEventChangeNotification({
+  const change = {
     eventTitle,
     editorName,
     changedFields,
-  });
+    previousTitle,
+  };
+  const push = formatEventChangePushNotification(change, schedule);
 
-  const editId = generateEditId();
-  try {
-    const batch = writeBatch(db);
-    for (const recipientId of recipients) {
-      const notifRef = doc(
-        db,
-        collections.notifications,
-        buildEventChangeNotificationId(eventId, editId, recipientId),
-      );
-      batch.set(notifRef, {
-        recipientId,
-        eventId,
-        type: 'event',
-        title: notification.title,
-        body: notification.body,
-        createdAt: serverTimestamp(),
-      });
+  if (writeLegacyHistory && changedFields.length > 0) {
+    // Preserve the existing schedule history path with the older ruleset.
+    const notification = formatEventChangeNotification(change);
+    const editId = generateEditId();
+    try {
+      const batch = writeBatch(db);
+      for (const recipientId of recipients) {
+        const notifRef = doc(
+          db,
+          collections.notifications,
+          buildEventChangeNotificationId(eventId, editId, recipientId),
+        );
+        batch.set(notifRef, {
+          recipientId,
+          eventId,
+          type: 'event',
+          title: notification.title,
+          body: notification.body,
+          createdAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch {
+      // Still attempt push delivery even if in-app notification persistence fails.
     }
-    await batch.commit();
-  } catch {
-    // Still attempt push delivery even if in-app notification persistence fails.
   }
 
   const settingsByUid: Record<string, { enabled?: unknown; expoPushToken?: unknown } | null> = {};
@@ -362,8 +438,8 @@ async function dispatchEventChangeNotifications(
   const { messages } = buildExpoPushMessages({
     recipients,
     settingsByUid,
-    title: notification.title,
-    body: notification.body,
+    title: push.title,
+    body: push.body,
     eventId,
   });
 
@@ -424,7 +500,7 @@ export async function saveEventDetails(
 
   const ref = doc(db, 'events', eventId);
 
-  const committed = await runTransaction(db, async (tx) => {
+  const save = (includeHistory: boolean, includeSender: boolean) => runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
 
     if (!snap.exists()) {
@@ -554,33 +630,61 @@ export async function saveEventDetails(
       updatedAt: serverTimestamp(),
     });
 
+    // Keep the post-edit values from this transaction, since the event can be edited again before push is sent.
+    const schedule = {
+      startAtMs: nextStart.toMillis(),
+      endAtMs: nextEnd.toMillis(),
+      location: update.location !== undefined ? update.location : event.location,
+    };
     const changedFields = detectChangedScheduleFields(
       {
         startAtMs: event.startAt.toMillis(),
         endAtMs: event.endAt.toMillis(),
         location: event.location,
       },
-      {
-        startAtMs: nextStart.toMillis(),
-        endAtMs: nextEnd.toMillis(),
-        location: changes.location !== undefined ? changes.location : event.location,
-      },
+      schedule,
     );
 
+    const eventTitle = typeof update.title === 'string' ? update.title : event.title;
+    const previousTitle = eventTitle !== event.title ? event.title : undefined;
+    if (includeHistory && (previousTitle !== undefined || changedFields.length > 0)) {
+      const revision = eventRevision(event);
+      for (const recipientId of new Set(event.participantIds)) {
+        if (!recipientId || recipientId === actorId) continue;
+        tx.set(doc(db, collections.notifications, `eventUpdate_${eventId}_${revision}_${recipientId}`), {
+          type: 'event_update', eventId, recipientId, oldTitle: event.title, newTitle: eventTitle, changedFields,
+          ...(includeSender ? { senderId: actorId } : {}),
+          title: 'Event updated', body: 'An event you were invited to was updated.', createdAt: serverTimestamp(),
+        });
+      }
+    }
     return {
-      eventTitle: typeof update.title === 'string' ? update.title : event.title,
+      eventTitle,
+      previousTitle,
       participantIds: event.participantIds,
       changedFields,
+      schedule,
     };
   });
 
-  if (committed && committed.changedFields.length > 0) {
+  // Older production rules accept structured history without a sender ID.
+  // Try that shape before falling back to an event-only transaction.
+  const { result: { result: committed, historyIncluded } } = await withOptionalEventHistory(async includeSender =>
+    includeSender
+      ? { result: await save(true, true), historyIncluded: true }
+      : withOptionalEventHistory(includeHistory => save(includeHistory, false)),
+  );
+
+  if (committed && (committed.previousTitle !== undefined || committed.changedFields.length > 0)) {
     void dispatchEventChangeNotifications(
       eventId,
       actorId,
       committed.eventTitle,
       committed.participantIds,
       committed.changedFields,
+      committed.previousTitle,
+      committed.schedule,
+      !historyIncluded,
     ).catch(() => {
       // Push and history writes are best-effort after the event edit commits.
     });

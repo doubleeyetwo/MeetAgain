@@ -1,15 +1,66 @@
 import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import type { DocumentData, DocumentReference } from 'firebase/firestore';
 import { db } from '@/config/firebase';
 import { collections } from '@/data/firestorePaths';
 import {
   buildExpoPushMessages,
   formatDirectMessageNotification,
+  formatFriendRequestBody,
   formatGroupMessageNotification,
   formatNewEventNotification,
   sendExpoPushMessages,
 } from './eventChangeNotification';
 
-async function getUserDisplayName(uid: string): Promise<string> {
+export async function saveMessageWithHistory(params: {
+  message: DocumentReference;
+  data: DocumentData;
+  conversationId: string;
+  type: 'direct_message' | 'group_message' | 'group_poll';
+  recipients: readonly string[];
+  poll?: { ref: DocumentReference; data: DocumentData };
+}): Promise<void> {
+  const { message, data, conversationId, type, recipients, poll } = params;
+  const senderId = data.senderId;
+  const eligible = [...new Set(recipients)].filter(uid => uid && uid !== senderId && !uid.includes('/'));
+  const sourceBatch = () => {
+    const batch = writeBatch(db);
+    if (poll) batch.set(poll.ref, poll.data);
+    batch.set(message, data);
+    return batch;
+  };
+  if (!eligible.length) return sourceBatch().commit();
+
+  // Rules bind each history row to the new message in this same commit.
+  try {
+    const batch = sourceBatch();
+    for (const recipientId of eligible) {
+      const ref = doc(db, collections.notifications, `${type}_${conversationId}_${message.id}_${recipientId}`);
+      batch.set(ref, {
+        type, senderId, recipientId, conversationId, messageId: message.id,
+        title: type === 'group_poll' ? 'New poll' : 'New message',
+        body: type === 'group_poll' ? 'A new poll was started. Go vote!' : 'You received a new message.',
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    // Keep sending compatible with older rules or membership changes during the write.
+    // Reuse the same message ID and retry only an explicitly rejected batch.
+    const code = (error as { code?: string })?.code;
+    if (!['permission-denied', 'invalid-argument', 'failed-precondition', 'resource-exhausted'].includes(code ?? '')) throw error;
+    await sourceBatch().commit();
+  }
+}
+
+export async function getGroupHistoryRecipients(groupId: string, senderId: string): Promise<string[]> {
+  const group = await getDoc(doc(db, 'groups', groupId)).catch(() => undefined);
+  const members = group?.data()?.memberIds;
+  return Array.isArray(members)
+    ? members.filter((uid): uid is string => typeof uid === 'string' && uid !== senderId)
+    : [];
+}
+
+async function getUserDisplayName(uid: string, fallback = 'Someone'): Promise<string> {
   try {
     const snap = await getDoc(doc(db, collections.publicProfiles, uid));
     if (snap.exists()) {
@@ -24,7 +75,7 @@ async function getUserDisplayName(uid: string): Promise<string> {
   } catch {
     // Fallback below keeps notifications working if profile lookup fails.
   }
-  return 'Someone';
+  return fallback;
 }
 
 async function sendPushToUsers(params: {
@@ -57,6 +108,16 @@ async function sendPushToUsers(params: {
   });
 
   await sendExpoPushMessages(messages);
+}
+
+export async function notifyFriendRequest(requesterId: string, recipientId: string): Promise<void> {
+  const requesterName = await getUserDisplayName(requesterId, '');
+  await sendPushToUsers({
+    recipients: [recipientId],
+    title: 'Friend request',
+    body: formatFriendRequestBody(requesterName),
+    data: { type: 'friend_request' },
+  });
 }
 
 export async function notifyDirectMessage(params: {

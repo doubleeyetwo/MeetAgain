@@ -989,12 +989,11 @@ service cloud.firestore {
 
       function validParticipantPlanningAt(before, after, firstNewId, unchangedPrefix, index, isItem) {
         let entry = after[index];
-        let old = index < before.size() ? before[index] : null;
-        return old != null
+        let old = index < before.size() ? before[index] : {};
+        return index < before.size()
           ? ((firstNewId == null || old.id < firstNewId)
               && (unchangedPrefix || old == entry || validParticipantEntryChange(old, entry, isItem)))
-          : (index >= before.size()
-              && validParticipantNewEntry(entry, isItem)
+          : (validParticipantNewEntry(entry, isItem)
               && (index == before.size() || after[index - 1].id < entry.id));
       }
 
@@ -1258,7 +1257,8 @@ service cloud.firestore {
         let after = getAfter(event).data;
         let timesChanged = before.startAt != after.startAt || before.endAt != after.endAt;
         let fields = data.changedFields;
-        return data.keys().hasOnly(['type', 'eventId', 'recipientId', 'title', 'body', 'createdAt', 'oldTitle', 'newTitle', 'changedFields'])
+        return data.keys().hasOnly(['type', 'eventId', 'recipientId', 'title', 'body', 'createdAt', 'oldTitle', 'newTitle', 'changedFields', 'senderId'])
+          && data.get('senderId', request.auth.uid) == request.auth.uid
           && after.updatedAt == request.time
           && request.auth.uid in before.participantIds && data.recipientId in before.participantIds
           && notificationId == 'eventUpdate_' + data.eventId + '_' + sourceRevision(before) + '_' + data.recipientId
@@ -1314,12 +1314,13 @@ service cloud.firestore {
       }
       function validEventAssignmentHistory(event) {
         let data = request.resource.data;
-        let before = exists(event) ? get(event).data : null;
+        let hadEvent = exists(event);
+        let before = hadEvent ? get(event).data : {};
         let after = getAfter(event).data;
         let entries = after.get(data.list, []);
         let entry = entries[data.index];
-        let previous = before == null ? [] : before.get(data.list, []);
-        let revision = before == null ? 'new' : sourceRevision(before);
+        let previous = before.get(data.list, []);
+        let revision = hadEvent ? sourceRevision(before) : 'new';
         return data.keys().hasOnly(['type', 'eventId', 'recipientId', 'title', 'body', 'createdAt', 'list', 'index'])
           && after.updatedAt == request.time && after.creatorId == request.auth.uid
           && data.recipientId in after.participantIds

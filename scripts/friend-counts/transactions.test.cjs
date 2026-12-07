@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
+const { Timestamp } = require('firebase/firestore');
 
 // Execute the actual app service with an in-memory transactional Firestore
 // adapter, so assertions cover its writes and stale-request guards.
@@ -14,7 +15,9 @@ function fixture(status = 'pending', counts = [2, 4]) {
     ['friendCounts/alice', { count: counts[0] }],
     ['friendCounts/bob', { count: counts[1] }],
   ]);
+  const requestPushes = [];
   const sdk = {
+    Timestamp,
     doc: (_db, collection, id) => `${collection}/${id}`,
     serverTimestamp: () => 'server-time',
     async runTransaction(_db, callback) {
@@ -26,6 +29,7 @@ function fixture(status = 'pending', counts = [2, 4]) {
           return { id: ref.split('/').pop(), exists: () => !!data, data: () => data };
         },
         update: (ref, fields) => writes.push(() => store.set(ref, { ...store.get(ref), ...fields })),
+        set: (ref, fields) => writes.push(() => store.set(ref, fields)),
         delete: (ref) => writes.push(() => store.delete(ref)),
       });
       writes.forEach((write) => write());
@@ -36,6 +40,10 @@ function fixture(status = 'pending', counts = [2, 4]) {
     if (name === 'firebase/firestore') return sdk;
     if (name === 'firebase/auth') return { deleteUser: async () => {}, getIdTokenResult: async () => ({ claims: {} }) };
     if (name === '@/config/firebase') return { db: {}, auth: { currentUser: null } };
+    if (name === '@/features/calendar/googleCalendar') return { disconnectGoogleCalendar: async () => {} };
+    if (name === '@/features/notifications/notificationDispatcher') return {
+      notifyFriendRequest: async (sender, recipient) => requestPushes.push({ sender, recipient, status: store.get('friendships/alice_bob')?.status }),
+    };
     throw new Error(`Unexpected dependency: ${name}`);
     } };
     const source = fs.readFileSync(path.join(__dirname, file), 'utf8');
@@ -46,8 +54,18 @@ function fixture(status = 'pending', counts = [2, 4]) {
   };
   const service = loadService('../../src/features/friends/friendships.ts');
   const deletionService = loadService('../../src/features/profile/deleteAccount.ts', true);
-  return { service, removeAccountFriendship: deletionService.__testRemoveAccountFriendship, pair, store };
+  return { service, removeAccountFriendship: deletionService.__testRemoveAccountFriendship, pair, store, requestPushes };
 }
+
+test('a request sends one push after commit and a rejected repeat sends none', async () => {
+  const { service, store, requestPushes } = fixture('declined');
+  store.set('users/alice', { username: 'alice' });
+  store.set('usernames/bob', { uid: 'bob' });
+  const recipient = { uid: 'bob', username: 'bob', displayName: 'Bob' };
+  await service.sendFriendRequest('alice', recipient);
+  await assert.rejects(service.sendFriendRequest('alice', recipient), /already exists/);
+  assert.deepEqual(requestPushes, [{ sender: 'alice', recipient: 'bob', status: 'pending' }]);
+});
 
 test('accept updates both totals once and rejects a stale repeat', async () => {
   const { service, pair, store } = fixture();

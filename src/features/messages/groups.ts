@@ -294,7 +294,6 @@ export async function deleteGroup(groupId: string, actorUid: string): Promise<vo
   for (const source of [
     query(messagesRef, limit(200)),
     query(pollsRef, limit(200)),
-    query(eventsRef, where('groupId', '==', groupId), limit(200)),
   ]) {
     for (;;) {
       const snapshot = await getDocsFromServer(source);
@@ -303,6 +302,15 @@ export async function deleteGroup(groupId: string, actorUid: string): Promise<vo
       snapshot.docs.forEach((item) => batch.delete(item.ref));
       await batch.commit();
     }
+  }
+  // Keep each event and its attendee notifications in one bounded transaction.
+  // The deleting group remains available to the existing owner rule throughout.
+  const { deleteEventWithHistory } = await import('@/features/events/eventEditingService');
+  const groupEvents = query(eventsRef, where('groupId', '==', groupId), limit(200));
+  for (;;) {
+    const snapshot = await getDocsFromServer(groupEvents);
+    if (snapshot.empty) break;
+    for (const event of snapshot.docs) await deleteEventWithHistory(event.id, actorUid);
   }
   // Counters and retired membership claims have independent lifetimes and are not group content.
   await deleteDoc(groupRef);

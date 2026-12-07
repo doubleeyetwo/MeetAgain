@@ -6,12 +6,11 @@ import {
   collection,
   doc,
   serverTimestamp,
-  writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
 import { db } from '@/config/firebase';
 import { PROFILE_PHOTO_MAX_DATA_URL_LENGTH } from '@/features/auth/profilePhoto';
-import { notifyGroupMessage } from '@/features/notifications/notificationDispatcher';
+import { getGroupHistoryRecipients, notifyGroupMessage, saveMessageWithHistory } from '@/features/notifications/notificationDispatcher';
 
 export const MAX_MESSAGE_LENGTH = 2000;
 
@@ -38,6 +37,31 @@ export type GroupPollMessage = {
 
 export type GroupMessage = GroupTextMessage | GroupPollMessage;
 
+async function saveGroupMessage(groupId: string, senderId: string, text: string, imageDataUrl?: string) {
+  const recipients = await getGroupHistoryRecipients(groupId, senderId);
+  const messageRef = doc(collection(db, 'groups', groupId, 'messages'));
+  const createdAt = serverTimestamp();
+  await saveMessageWithHistory({
+    message: messageRef,
+    type: 'group_message',
+    conversationId: groupId,
+    recipients,
+    data: { senderId, text, ...(imageDataUrl ? { imageDataUrl } : {}), createdAt },
+    conversationUpdate: {
+      ref: doc(db, 'groups', groupId),
+      data: {
+        lastMessage: {
+          messageId: messageRef.id,
+          senderId,
+          kind: 'message',
+          text,
+          createdAt,
+        },
+      },
+    },
+  });
+}
+
 export async function sendGroupMessage(
   groupId: string,
   senderId: string,
@@ -55,30 +79,7 @@ export async function sendGroupMessage(
     throw new Error(`Messages must be ${MAX_MESSAGE_LENGTH} characters or fewer.`);
   }
 
-  const messagesRef = collection(db, 'groups', groupId, 'messages');
-  const messageRef = doc(messagesRef);
-  const createdAt = serverTimestamp();
-  const batch = writeBatch(db);
-
-  batch.set(messageRef, {
-    senderId,
-    text: trimmedText,
-    createdAt,
-  });
-
-  const groupRef = doc(db, 'groups', groupId);
-
-  batch.update(groupRef, {
-    lastMessage: {
-      messageId: messageRef.id,
-      senderId,
-      kind: 'message',
-      text: trimmedText,
-      createdAt,
-    },
-  });
-
-  await batch.commit();
+  await saveGroupMessage(groupId, senderId, trimmedText);
 
   void notifyGroupMessage({
     groupId,
@@ -100,30 +101,7 @@ export async function sendGroupPhoto(
   if (imageDataUrl.length > PROFILE_PHOTO_MAX_DATA_URL_LENGTH || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(imageDataUrl)) {
     throw new Error('Choose a smaller JPEG photo.');
   }
-  const messagesRef = collection(db, 'groups', groupId, 'messages');
-  const messageRef = doc(messagesRef);
-  const groupRef = doc(db, 'groups', groupId);
-  const createdAt = serverTimestamp();
-  const batch = writeBatch(db);
-
-  batch.set(messageRef, {
-    senderId,
-    text,
-    imageDataUrl,
-    createdAt,
-  });
-
-  batch.update(groupRef, {
-    lastMessage: {
-      messageId: messageRef.id,
-      senderId,
-      kind: 'message',
-      text,
-      createdAt,
-    },
-  });
-
-  await batch.commit();
+  await saveGroupMessage(groupId, senderId, text, imageDataUrl);
 
   void notifyGroupMessage({
     groupId,

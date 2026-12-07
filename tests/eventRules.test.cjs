@@ -14,6 +14,7 @@ const {
   setDoc,
   getDoc,
   updateDoc,
+  deleteDoc,
   Timestamp,
   serverTimestamp,
 } = require("firebase/firestore");
@@ -72,6 +73,71 @@ test("upcoming event details respect participant and creator permissions", async
   await assertSucceeds(save("alice", { location: "New venue" }));
   await assertSucceeds(save("alice", { startAt: at(3), endAt: at(4) }));
   await assertFails(save("alice", { startAt: at(5) }));
+});
+
+test("invited participants can append entries, edit item prices, and keep existing self-service permissions", async () => {
+  const env = await setup();
+  const eventId = 'participant-planning';
+  const entry = (id, name, extra = {}) => ({ id, name, completed: false, assigneeId: null, ...extra });
+  const snacks = entry(4, 'Snacks', { price: 5, legacy: true });
+  const cups = entry(2, 'Cups', { price: 8 });
+  const cleanup = entry(3, 'Cleanup', { assigneeId: 'bob' });
+  const drinks = entry(7, 'Drinks', { price: 10 });
+  const games = entry(8, 'Plan games', { assigneeId: 'bob' });
+  const fixture = {
+    ...eventData('alice', ['alice', 'bob', 'cara'], 'planning-group'),
+    endAt: Timestamp.fromMillis(Date.now() + 3600000), items: [snacks, cups], tasks: [cleanup],
+  };
+  await env.withSecurityRulesDisabled(context => setDoc(doc(context.firestore(), 'events', eventId), fixture));
+  const ref = uid => doc(env.authenticatedContext(uid).firestore(), 'events', eventId);
+  const save = (uid, changes) => updateDoc(ref(uid), { ...changes, updatedAt: serverTimestamp() });
+  const items = [{ ...snacks, price: 7.25, assigneeId: 'bob', completed: true }, cups, drinks];
+  const tasks = [{ ...cleanup, assigneeId: null }, games];
+
+  await assertFails(save('outsider', { items, tasks }));
+  await assertFails(save('bob', { items: [snacks, cups, { ...drinks, id: snacks.id }] }));
+  await assertFails(save('bob', { items: [snacks, cups, drinks, { ...drinks, name: 'Duplicate' }] }));
+  await assertFails(save('bob', { items: [snacks, cups, { ...drinks, name: ' \t ' }] }));
+  await assertFails(save('bob', { items: [snacks, cups, { ...drinks, assigneeId: 'cara' }] }));
+  await assertFails(save('bob', { tasks: [cleanup, { ...games, assigneeId: 'alice' }] }));
+  await assertFails(save('bob', { items: [snacks, cups, { ...drinks, extra: true }] }));
+  await assertFails(save('bob', { items: [{ ...snacks, price: -1 }, cups] }));
+  await assertFails(save('bob', { items: [{ ...snacks, price: 1000001 }, cups] }));
+  await assertFails(save('bob', { items: [{ ...snacks, price: '7' }, cups] }));
+  await assertFails(save('bob', { items: [{ ...snacks, name: 'Renamed' }, cups] }));
+  await assertFails(save('bob', { items: [{ ...snacks, id: 5 }, cups] }));
+  await assertFails(save('bob', { items: [cups, snacks] }));
+  await assertFails(save('bob', { items: [cups] }));
+  await assertFails(save('bob', { items: [{ ...snacks, assigneeId: 'cara' }, cups] }));
+  await assertFails(save('bob', { tasks: [{ ...cleanup, price: 10 }] }));
+  await assertFails(save('bob', { items, location: 'Unauthorized' }));
+  await assertFails(save('bob', { tasks, creatorId: 'bob' }));
+  await assertFails(deleteDoc(ref('bob')));
+  await assertSucceeds(save('bob', { items, tasks }));
+  const updated = (await getDoc(ref('bob'))).data();
+  assert.deepEqual(updated.items, items);
+  assert.deepEqual(updated.tasks, tasks);
+  await assertSucceeds(save('cara', { items: [{ ...items[0], price: 9 }, cups, drinks] }));
+  await assertFails(save('cara', { items: [{ ...items[0], assigneeId: 'cara' }, cups, drinks] }));
+  await assertSucceeds(deleteDoc(ref('alice')));
+});
+
+test("a participant can edit a price at the item limit and append the twentieth task", async () => {
+  const env = await setup();
+  const eventId = 'participant-planning-full';
+  const entry = id => ({ id, name: 'Entry ' + id, completed: false, assigneeId: null });
+  const items = Array.from({ length: 20 }, (_, index) => ({ ...entry(index), price: index }));
+  const tasks = Array.from({ length: 19 }, (_, index) => entry(index));
+  await env.withSecurityRulesDisabled(context => setDoc(doc(context.firestore(), 'events', eventId), {
+    ...eventData('alice', ['alice', 'bob'], 'full-group'),
+    endAt: Timestamp.fromMillis(Date.now() + 3600000), items, tasks,
+  }));
+  const event = doc(env.authenticatedContext('bob').firestore(), 'events', eventId);
+  await assertFails(updateDoc(event, { items: [...items, { ...entry(20), price: 1 }], updatedAt: serverTimestamp() }));
+  await assertSucceeds(updateDoc(event, {
+    items: items.map((item, index) => index === 19 ? { ...item, price: item.price + 1 } : item),
+    tasks: [...tasks, entry(19)], updatedAt: serverTimestamp(),
+  }));
 });
 
 async function setup() {

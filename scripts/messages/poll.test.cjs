@@ -86,12 +86,13 @@ const theme = {
 };
 
 function loadPolls(commit = async () => { throw new Error('unexpected write'); }) {
-  return load('polls.ts', {
+  const imports = {
     'firebase/firestore': {
       collection: (_db, ...segments) => ({ path: segments.join('/') }),
       doc: (parent, ...segments) => segments.length
-        ? { path: segments.join('/') }
+        ? { id: segments.at(-1), path: segments.join('/') }
         : { id: 'poll1', path: `${parent.path}/poll1` },
+      getDoc: async () => ({ data: () => ({ memberIds: ['alice', 'bob'] }) }),
       writeBatch: () => {
         // Publish the captured writes together when the production batch commits.
         const writes = [];
@@ -103,7 +104,14 @@ function loadPolls(commit = async () => { throw new Error('unexpected write'); }
       serverTimestamp: () => ({ serverTimestamp: true }),
     },
     '@/config/firebase': { db: {} },
+  };
+  // The poll writer and notification dispatcher share the same in-memory Firestore batch.
+  const dispatcher = load('../notifications/notificationDispatcher.ts', {
+    ...imports,
+    '@/data/firestorePaths': { collections: { notifications: 'notifications' } },
+    './eventChangeNotification': {},
   });
+  return load('polls.ts', { ...imports, '@/features/notifications/notificationDispatcher': dispatcher });
 }
 
 function loadPollModal({ onPost = async () => assert.fail('unexpected post'), onClose = () => {} } = {}) {
@@ -285,7 +293,7 @@ test('canceling discards the entered text and posts nothing', () => {
   assert.equal(input(tree, 'Poll question').props.value, '');
 });
 
-test('sendGroupPoll commits the timed poll and trimmed chat message together', async () => {
+test('sendGroupPoll commits the timed poll, trimmed chat message, and recipient history together', async () => {
   const writes = [];
   const polls = loadPolls(async (batch) => { writes.push(...batch); });
 
@@ -296,11 +304,17 @@ test('sendGroupPoll commits the timed poll and trimmed chat message together', a
   }, {
     path: 'groups/group1/messages/poll1',
     data: { senderId: 'alice', type: 'poll', question: 'Party Theme', options: ['Masquerade', 'Great Gatsby'], createdAt: { serverTimestamp: true } },
+  }, {
+    path: 'notifications/group_poll_group1_poll1_bob',
+    data: {
+      type: 'group_poll', senderId: 'alice', recipientId: 'bob', conversationId: 'group1', messageId: 'poll1',
+      title: 'New poll', body: 'A new poll was started. Go vote!', createdAt: { serverTimestamp: true },
+    },
   }]);
 
   await assert.rejects(polls.sendGroupPoll('group1', 'alice', 'Party Theme', ['Only one'], 24), /at least 2 answers/);
   await assert.rejects(polls.sendGroupPoll('group1', 'alice', ' ', ['A', 'B'], 24), /Add a question/);
-  assert.equal(writes.length, 2);
+  assert.equal(writes.length, 3);
 });
 
 test('a posted poll renders as a Time to Vote card with its question and choices', () => {

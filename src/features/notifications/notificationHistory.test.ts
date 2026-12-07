@@ -12,6 +12,7 @@ function setup() {
   const service = harness.loadModule('src/features/notifications/notificationHistory.ts', {
     modules: {
       '@/data/firestorePaths': harness.loadModule('src/data/firestorePaths.ts'),
+      './eventChangeNotification': harness.loadModule('src/features/notifications/eventChangeNotification.ts'),
       'firebase/firestore': {
         Timestamp,
         collection: (database, name) => [database, name],
@@ -33,12 +34,12 @@ function setup() {
   return { ...service, db, listeners, deletes, denied };
 }
 
-function event(id, { recipientId = 'alice', body = id, createdAt, type = 'event' } = {}) {
+function event(id, { recipientId = 'alice', body = id, createdAt, type = 'event', ...target } = {}) {
   return {
     id,
     data(options) {
       assert.equal(options.serverTimestamps, 'estimate');
-      return { recipientId, body, createdAt, type };
+      return { recipientId, body, createdAt, type, ...target };
     },
   };
 }
@@ -69,6 +70,53 @@ test('subscribes by recipient only, maps Spencer’s event records and sorts new
   assert.equal(history[0].timestamp, format.format(newest.toDate()));
   assert.equal(history[1].category, 'invitation');
   assert.equal(history[2].timestamp, 'Time unavailable');
+});
+
+test('maps renamed events and assignments to the event, and leaves canceled events dismissible without a target', () => {
+  const { subscribeToNotificationHistory, db, listeners } = setup();
+  let rows;
+  subscribeToNotificationHistory(db, 'alice', value => { rows = value; }, assert.fail);
+  listeners[0].next({ docs: [
+    event('1', { type: 'event_update', eventId: 'trip', oldTitle: 'Camp', newTitle: 'Hike', changedFields: ['date', 'location'] }),
+    event('2', { type: 'event_cancellation', eventId: 'trip', body: 'Hike was canceled.' }),
+    event('3', { type: 'event_assignment', eventId: 'trip', list: 'items', body: 'You were assigned snacks.' }),
+    event('4', { type: 'friend_accepted', body: 'Your friend request was accepted.' }),
+    event('5', { type: 'event_update', eventId: 'trip', senderId: 'participant', oldTitle: 'Hike', newTitle: 'Hike', changedFields: ['date', 'time', 'location'] }),
+    event('6', { type: 'event_assignment', eventId: 'trip', list: 'tasks', body: 'You were assigned “Lead the hike”.' }),
+  ] });
+  assert.match(rows[0].description, /Camp.*Hike.*date and location/);
+  assert.equal(rows[0].senderId, undefined);
+  assert.match(rows[0].description, /^“Camp” was renamed/);
+  assert.equal(rows[0].target.eventId, 'trip');
+  assert.equal(rows[1].target, undefined);
+  assert.equal(rows[1].description, 'Hike was canceled.');
+  assert.equal(rows[2].target.eventId, 'trip');
+  assert.equal(rows[2].assignmentType, 'item');
+  assert.equal(rows[3].target.accepted, true);
+  assert.equal(rows[4].senderId, 'participant');
+  assert.deepEqual(Array.from(rows[4].eventChange.changedFields), ['date', 'time', 'location']);
+  assert.equal(rows[5].assignmentType, 'task');
+});
+
+test('preserves typed navigation targets and keeps malformed rows dismissible', () => {
+  const { subscribeToNotificationHistory, db, listeners } = setup();
+  let rows;
+  subscribeToNotificationHistory(db, 'alice', value => { rows = value; }, assert.fail);
+  listeners[0].next({ docs: [
+    event('1', { eventId: 'trip' }),
+    event('2', { type: 'direct_message', conversationId: 'alice_bob' }),
+    event('3', { type: 'group_message', conversationId: 'camping' }),
+    event('4', { type: 'friend_request', friendshipId: 'alice_spencer' }),
+    event('5', { type: 'group_message', conversationId: 'not/a/document/id' }),
+  ] });
+  assert.equal(rows[3].senderId, 'spencer');
+  assert.deepEqual(Array.from(rows, row => row.target ? { ...row.target } : undefined), [
+    { kind: 'event', eventId: 'trip' },
+    { kind: 'direct_message', conversationId: 'alice_bob' },
+    { kind: 'group_message', conversationId: 'camping' },
+    { kind: 'friend_request' },
+    undefined,
+  ]);
 });
 
 test('unsubscribes on account change and ignores delayed data and errors from the old listener', () => {
@@ -130,7 +178,7 @@ test('a mounted row springs closed after a failed dismissal and can be dismissed
         }),
       },
       PanResponder: { create: panHandlers => ({ panHandlers }) },
-      Platform: { OS: 'web' },
+      Platform: { OS: 'ios', select: variants => variants.default },
       Pressable: 'button',
       StyleSheet: { create: styles => styles },
       Text: 'text',
@@ -138,18 +186,31 @@ test('a mounted row springs closed after a failed dismissal and can be dismissed
     },
   });
   let attempts = 0;
+  let navigations = 0;
+  let closed = false;
   const row = NotificationRow({
     notification: { id: '1', category: 'invitation', description: 'Camping Trip', timestamp: 'Today' },
     open: true,
-    onOpenChange: assert.fail,
+    onOpenChange: next => { closed = !next; },
     onDismiss: async () => ++attempts === 2,
+    onOpen: () => { navigations++; },
   });
   row.props.onLayout({ nativeEvent: { layout: { width: 320 } } });
   const deleteButton = row.props.children[0].props.children;
+  const gesture = row.props.children[1].props;
+  const content = gesture.children.props;
+  gesture.onStartShouldSetPanResponderCapture();
+  gesture.onMoveShouldSetPanResponderCapture(null, { dx: 0, dy: 30 });
+  content.onPress({ nativeEvent: { detail: 1 } });
+  assert.equal(closed, false);
+  gesture.onStartShouldSetPanResponderCapture();
+  content.onPress({ nativeEvent: { detail: 1 } });
+  assert.equal(closed, true);
   deleteButton.props.onPress();
   await finishSwipe({ finished: true });
   deleteButton.props.onPress();
   await finishSwipe({ finished: true });
   assert.deepEqual(targets, [-72, -320, 0, -320]);
   assert.equal(attempts, 2);
+  assert.equal(navigations, 0);
 });

@@ -15,6 +15,7 @@ import {
   configureNotificationHandler,
   registerPushTokenForUser,
 } from '@/features/notifications/pushRegistration';
+import { openNotificationRoute } from '@/features/notifications/notificationNavigation';
 import { AppNavigator } from '@/navigation/AppNavigator';
 import { AuthNavigator } from '@/navigation/AuthNavigator';
 import type { AppStackParamList } from '@/navigation/types';
@@ -62,41 +63,7 @@ function RootNavigator({ navReady }: { navReady: boolean }) {
     const target = pendingRoute;
     setPendingRoute(null);
 
-    if (target.kind === 'event') {
-      navigationRef.navigate('EventDetails', { eventId: target.eventId });
-      return;
-    }
-
-    if (target.kind === 'direct_message') {
-      navigationRef.navigate('MainTabs', {
-        screen: 'Messages',
-        params: {
-          screen: 'Conversation',
-          initial: false,
-          params: {
-            kind: 'friend',
-            directConversationId: target.directConversationId,
-            title: target.title,
-            memberIds: target.memberIds,
-          },
-        },
-      });
-      return;
-    }
-
-    navigationRef.navigate('MainTabs', {
-      screen: 'Messages',
-      params: {
-        screen: 'Conversation',
-        initial: false,
-        params: {
-          kind: 'group',
-          groupId: target.groupId,
-          title: target.title,
-          memberIds: target.memberIds,
-        },
-      },
-    });
+    openNotificationRoute(navigationRef.navigate, target);
   }, [loading, user, navReady, pendingRoute]);
 
   useEffect(() => {
