@@ -7,8 +7,10 @@ import { auth, db } from '@/config/firebase';
 import { collections } from '@/data/firestorePaths';
 import {
   buildNotificationTogglePayload,
+  buildRemindersTogglePayload,
   isValidExpoPushToken,
   resolveNotificationsEnabled,
+  resolveRemindersEnabled,
 } from './notificationSettings';
 
 let handlerConfigured = false;
@@ -48,7 +50,32 @@ export async function setNotificationsEnabled(uid: string, enabled: boolean): Pr
   const ref = doc(db, collections.notificationSettings, uid);
   await runTransaction(db, async (transaction) => {
     const existing = await transaction.get(ref);
-    const payload = buildNotificationTogglePayload(enabled, existing.data()?.expoPushToken);
+    const payload = buildNotificationTogglePayload(
+      enabled,
+      existing.data()?.expoPushToken,
+      existing.data()?.reminders,
+    );
+    transaction.set(ref, { ...payload, updatedAt: serverTimestamp() });
+  });
+}
+
+/**
+ * Reads whether event reminders are enabled for the given user (defaults to true).
+ */
+export async function getRemindersEnabled(uid: string): Promise<boolean> {
+  const snap = await getDoc(doc(db, collections.notificationSettings, uid));
+  return resolveRemindersEnabled(snap.exists() ? snap.data() : null);
+}
+
+/**
+ * Saves the user's event reminder preference without disturbing the master
+ * toggle or a stored push token.
+ */
+export async function setRemindersEnabled(uid: string, reminders: boolean): Promise<void> {
+  const ref = doc(db, collections.notificationSettings, uid);
+  await runTransaction(db, async (transaction) => {
+    const existing = await transaction.get(ref);
+    const payload = buildRemindersTogglePayload(reminders, existing.data());
     transaction.set(ref, { ...payload, updatedAt: serverTimestamp() });
   });
 }

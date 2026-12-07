@@ -9,6 +9,7 @@ import {
 import { doc, getDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { createContext, PropsWithChildren, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { auth, db } from '@/config/firebase';
+import { cancelAllEventReminders } from '@/features/notifications/eventReminderScheduler';
 import { PROFILE_PHOTO_JPEG_PREFIX, PROFILE_PHOTO_MAX_DATA_URL_LENGTH } from './profilePhoto';
 import { hasCompletedProfile, isGooglePhotoURL, profilePhotoFields } from './profileOnboarding';
 import { ValidProfile } from './profileValidation';
@@ -250,6 +251,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, [resolveProfile]);
 
   const signOut = async () => {
+    // Reminders are scheduled on the device, so clear them before the next
+    // account signs in here and starts receiving the last user's events.
+    await cancelAllEventReminders().catch(() => {});
     await firebaseSignOut(auth);
     // Clear the local gate after Firebase succeeds so Back cannot expose signed-out
     // screens while the unfinished account still has an active session.

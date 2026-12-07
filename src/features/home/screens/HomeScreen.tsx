@@ -27,6 +27,7 @@ import {
   updateEventRSVP,
   type RSVPStatus,
 } from '@/features/events/eventRsvpService';
+import { syncEventReminders } from '@/features/notifications/eventReminderScheduler';
 import { colors, gradients, spacing } from '@/theme';
 import type { AppStackParamList } from '@/navigation/types';
 
@@ -47,6 +48,7 @@ type SavedEvent = {
   photoURL?: string | null;
   participantIds?: string[];
   rsvps?: Record<string, RSVPStatus>;
+  reminderMinutesBefore?: number | null;
 };
 
 export function HomeScreen({
@@ -164,6 +166,28 @@ export function HomeScreen({
                 a.startAt.getTime() -
                 b.startAt.getTime()
             );
+
+        // Keep this device's local reminders in step with the same
+        // snapshot that drives Home, so a time change or a declined RSVP
+        // reschedules or cancels one without a second listener.
+        void syncEventReminders(
+          user.uid,
+          snapshot.docs.map(document => {
+            const data =
+              document.data() as SavedEvent;
+
+            return {
+              eventId: document.id,
+              title: data.title,
+              startAtMs:
+                data.startAt?.toMillis() ?? NaN,
+              location: data.location,
+              reminderMinutesBefore:
+                data.reminderMinutesBefore,
+              rsvpStatus: data.rsvps?.[user.uid],
+            };
+          })
+        ).catch(() => {});
 
         setUpcomingEvents(events);
         setLoading(false);
