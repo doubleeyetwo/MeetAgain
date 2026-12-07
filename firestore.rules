@@ -346,7 +346,29 @@ service cloud.firestore {
         && request.auth.uid in request.resource.data.memberIds
         && request.resource.data.createdAt == request.time
         && acceptedPair(request.resource.data.memberIds);
-      allow update, delete: if false;
+      function matchesNewMessage(summary) {
+        let p = /databases/$(database)/documents/directConversations/$(conversationId)/messages/$(summary.messageId);
+        return !exists(p) && existsAfter(p)
+          && getAfter(p).data.senderId == request.auth.uid
+          && summary.get('senderId', request.auth.uid) == getAfter(p).data.senderId
+          && getAfter(p).data.text == summary.text
+          && getAfter(p).data.createdAt == summary.createdAt;
+      }
+      function validSummary() {
+        let summary = request.resource.data.lastMessage;
+        return summary is map
+          && summary.keys().hasAll(['messageId', 'text', 'createdAt'])
+          && summary.keys().hasOnly(['messageId', 'text', 'createdAt', 'senderId'])
+          && summary.messageId is string
+          && summary.messageId.matches('^[A-Za-z0-9]{20}$')
+          && summary.createdAt == request.time
+          && matchesNewMessage(summary);
+      }
+      allow update: if request.auth != null
+        && request.auth.uid in resource.data.memberIds
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage'])
+        && validSummary();
+      allow delete: if false;
 
       match /messages/{messageId} {
         function conversationPath() {
@@ -444,6 +466,13 @@ service cloud.firestore {
         // Each new group must match the creator's naming counter.
         && getAfter(/databases/$(database)/documents/groupCounters/$(request.auth.uid)).data.lastGroupId == groupId
         && request.resource.data.name == 'Group' + string(getAfter(/databases/$(database)/documents/groupCounters/$(request.auth.uid)).data.latestNumber);
+      // Evaluate message summaries before the group settings and membership rules.
+      allow update: if request.auth != null
+        && request.auth.uid in resource.data.memberIds
+        && resource.data.get('deleting', false) == false
+        && changesOnlyLastMessage()
+        && validLastMessage();
+
       allow update: if request.auth != null
         // Any current member may rename or upload a JPEG group photo.
         && request.auth.uid in resource.data.memberIds
@@ -461,6 +490,38 @@ service cloud.firestore {
         && (!resource.data.keys().hasAny(['photoDataUrl'])
           || request.resource.data.keys().hasAny(['photoDataUrl']))
         && request.resource.data.updatedAt == request.time;
+
+      function changesOnlyLastMessage() {
+        return request.resource.data.diff(resource.data).affectedKeys() == ['lastMessage'].toSet();
+      }
+
+      function matchesNewGroupMessage(summary) {
+        let path = /databases/$(database)/documents/groups/$(groupId)/messages/$(summary.messageId);
+        return !exists(path) && existsAfter(path)
+          && matchesGroupMessage(summary, getAfter(path).data);
+      }
+
+      function matchesGroupMessage(summary, message) {
+        return message.senderId == summary.senderId
+          && message.createdAt == request.time
+          && (summary.kind == 'poll'
+            ? message.get('type', '') == 'poll' && message.question == summary.text
+            : message.text == summary.text);
+      }
+
+      function validLastMessage() {
+        let summary = request.resource.data.get('lastMessage', null);
+        return summary is map
+          && summary.keys().toSet() == ['messageId', 'senderId', 'kind', 'text', 'createdAt'].toSet()
+          && summary.messageId is string
+          && summary.messageId.matches('^[A-Za-z0-9]{20}$')
+          && summary.senderId == request.auth.uid
+          && summary.kind in ['message', 'poll']
+          && summary.text is string
+          && summary.createdAt == request.time
+          && matchesNewGroupMessage(summary);
+      }
+
       function validMemberRemoval() {
         let before = resource.data.memberIds;
         let after = request.resource.data.memberIds;

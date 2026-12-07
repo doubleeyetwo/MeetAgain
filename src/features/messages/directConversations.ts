@@ -17,6 +17,14 @@ export type DirectConversation = {
   id: string;
   memberIds: [string, string];
   createdAt: Timestamp | null;
+  lastMessage?: DirectMessageSummary;
+};
+
+type DirectMessageSummary = {
+  messageId: string;
+  senderId?: string;
+  createdAt: Timestamp | null;
+  text: string;
 };
 
 /** Find or create the pair's durable conversation. */

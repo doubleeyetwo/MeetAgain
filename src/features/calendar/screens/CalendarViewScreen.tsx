@@ -5,7 +5,8 @@ import { PanResponder, Pressable, StyleSheet, Text, useWindowDimensions, View } 
 import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
-import { colors, fontFamily, gradientDirection, gradients, spacing, text } from '@/theme';
+import { colors, fontFamily, gradientDirection, gradients, spacing } from '@/theme';
+import { Dropdown } from '@/components/Dropdown';
 import { useAuth } from '@/features/auth/AuthContext';
 import { getImportedGoogleEvents } from '@/features/calendar/googleCalendar';
 import type { CalendarBlock } from '@/features/calendar/calendarPrivacy';
@@ -27,6 +28,10 @@ const compactOverflowLineHeight = 13;
 const dateToEventGap = 6;
 const weekGap = spacing.xs;
 const outsideMonthOpacity = 0.4;
+const monthOptions = Array.from({ length: 12 }, (_, value) => ({
+  value,
+  label: new Date(2024, value, 1).toLocaleDateString(undefined, { month: 'long' }),
+}));
 const compactCalendar = { maxEventLanes: 2, laneHeight: compactLaneHeight, overflowHeight: compactOverflowLineHeight, laneGap: 4, dayHeight: 14, inset: 6, verticalInset: 1 };
 const regularCalendar = { maxEventLanes: 4, laneHeight: eventLaneHeight, overflowHeight: overflowLineHeight, laneGap: eventLaneGap, dayHeight: dayLineHeight, inset: dayCellInset, verticalInset: spacing.xs };
 
@@ -329,7 +334,13 @@ export function CalendarViewScreen() {
       }
     },
   }), [shiftMonth]);
-  const nextMonth = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() + 1, 1);
+  const year = visibleMonth.getFullYear();
+  const monthIndex = visibleMonth.getMonth();
+  const yearOptions = Array.from({ length: 9 }, (_, index) => {
+    const value = year - 4 + index;
+    return { value, label: String(value) };
+  });
+  const nextMonth = new Date(year, monthIndex + 1, 1);
   const isDateInVisibleMonth = (date: Date) => date >= visibleMonth && date < nextMonth;
   const leadingDays = (visibleMonth.getDay() + 6) % 7; // Calendar day offset
   const firstVisibleDay = offsetDate(visibleMonth, -leadingDays);
@@ -361,21 +372,38 @@ export function CalendarViewScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Previous month"
-            style={compact ? styles.monthArrow : undefined}
+            style={styles.monthArrow}
             hitSlop={6}
             onPress={() => shiftMonth(-1)}
           >
             <Text style={{ color: colors.white }}>‹</Text>
           </Pressable>
 
-          <Text style={[styles.title, compact && styles.compactTitle]}>
-            {visibleMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
-          </Text>
+          <View style={styles.monthSelectors}>
+            <Dropdown
+              accessibilityLabel="Calendar month"
+              displayText={monthOptions[monthIndex].label}
+              options={monthOptions}
+              value={monthIndex}
+              onChange={(month) => setVisibleMonth(new Date(year, month, 1))}
+              variant="heading"
+              style={styles.monthDropdown}
+            />
+            <Dropdown
+              accessibilityLabel="Calendar year"
+              displayText={String(year)}
+              options={yearOptions}
+              value={year}
+              onChange={(selectedYear) => setVisibleMonth(new Date(selectedYear, monthIndex, 1))}
+              variant="heading"
+              style={styles.monthDropdown}
+            />
+          </View>
 
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Next month"
-            style={compact ? styles.monthArrow : undefined}
+            style={styles.monthArrow}
             hitSlop={6}
             onPress={() => shiftMonth(1)}
           >
@@ -504,6 +532,8 @@ export function CalendarViewScreen() {
 const styles = StyleSheet.create({
   monthRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   compactMonthRow: { marginBottom: spacing.md },
+  monthSelectors: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, flexShrink: 1 },
+  monthDropdown: { height: 32, paddingHorizontal: spacing.sm, backgroundColor: colors.cardDarker, flexShrink: 1 },
   monthArrow: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.cardDarker },
   weekdayRow: { flexDirection: 'row', width: '100%', marginBottom: spacing.sm },
   weekdayLabel: { color: colors.white, fontFamily: fontFamily.semibold, textAlign: 'center' },
@@ -528,7 +558,5 @@ const styles = StyleSheet.create({
   compactOverflowText: { fontSize: 10, lineHeight: compactOverflowLineHeight },
   container: { flex: 1, paddingVertical: spacing.lg, paddingHorizontal: spacing.md },
   compactContainer: { paddingHorizontal: spacing.sm, paddingBottom: spacing.md },
-  title: { ...text.title, color: colors.white, marginBottom: spacing.xs },
-  compactTitle: { ...text.header, marginBottom: 0 },
   swipeArea: { flex: 1, minHeight: 0 },
 });

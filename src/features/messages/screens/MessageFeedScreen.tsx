@@ -23,12 +23,13 @@ import type { PublicProfile } from '@/types/models';
 
 type Navigation = NativeStackNavigationProp<MessagesStackParamList, 'MessageList'>;
 type Entry =
-  | { type: 'group'; value: Group }
+  | { type: 'group'; value: Group; latestSenderName?: string }
   | {
       type: 'friend';
       value: MessageFriend;
       // Existing threads retain their ID even after the friendship ends.
       directConversationId?: string;
+      lastMessage?: DirectConversation['lastMessage'];
     };
 
 export function MessageFeedScreen() {
@@ -45,7 +46,7 @@ export function MessageFeedScreen() {
   const [directError, setDirectError] = useState(false);
   const [directRetry, setDirectRetry] = useState(0);
   // Index profiles by UID so conversation rows can look them up directly.
-  const [directProfiles, setDirectProfiles] = useState<Record<string, PublicProfile | null>>({});
+  const [conversationProfiles, setConversationProfiles] = useState<Record<string, PublicProfile | null>>({});
   const [query, setQuery] = useState('');
   const openRequest = useRef<object | null>(null);
 
@@ -112,11 +113,11 @@ export function MessageFeedScreen() {
 
   useEffect(() => {
     let active = true;
-    setDirectProfiles({});
+    setConversationProfiles({});
 
     if (!user) return;
 
-    // Collect each conversation's other participant, avoiding duplicate reads.
+    // Deduplicate profile reads across DMs and group previews.
     const otherUids = new Set(
       directConversations
         .filter((conversation) => conversation.memberIds.includes(user.uid))
@@ -124,6 +125,12 @@ export function MessageFeedScreen() {
           conversation.memberIds.filter((uid) => uid !== user.uid),
         ),
     );
+    for (const group of groups) {
+      const senderId = group.lastMessage?.senderId;
+      if (group.memberIds.includes(user.uid) && senderId && senderId !== user.uid) {
+        otherUids.add(senderId);
+      }
+    }
 
     void Promise.all(
       [...otherUids].map(async (uid) => {
@@ -151,19 +158,19 @@ export function MessageFeedScreen() {
       if (!active) return;
 
       // Turn [UID, profile] pairs into an object indexed by UID.
-      setDirectProfiles(Object.fromEntries(entries));
+      setConversationProfiles(Object.fromEntries(entries));
     });
 
     return () => {
       active = false;
     };
-  }, [directConversations, user?.uid]);
+  }, [directConversations, groups, user?.uid]);
 
   const entries = useMemo<Entry[]>(() => {
     if (!user || friendsUid !== user.uid) return [];
     // Track people who already have a thread so they appear only once.
     const conversationMemberUids = new Set<string>();
-    const conversationEntries: Entry[] = [];
+    const threads: { id: string; activity: number; entry: Entry }[] = [];
 
     for (const conversation of directConversations) {
       // Ignore conversations that do not include the current account.
@@ -175,23 +182,41 @@ export function MessageFeedScreen() {
       // Remember this person so we can exclude their duplicate friend row.
       conversationMemberUids.add(otherUid);
 
-      const profile = directProfiles[otherUid] ?? null;
+      const profile = conversationProfiles[otherUid] ?? null;
 
       // Reuse the friend row UI while retaining the existing conversation ID.
-      conversationEntries.push({
-        type: 'friend',
-        directConversationId: conversation.id,
-        value: {
-          uid: otherUid,
-          username: profile?.username || 'Unavailable user',
-          profile,
+      threads.push({
+        id: conversation.id,
+        activity: conversation.lastMessage?.createdAt?.toMillis() ?? conversation.createdAt?.toMillis() ?? 0,
+        entry: {
+          type: 'friend',
+          directConversationId: conversation.id,
+          lastMessage: conversation.lastMessage,
+          value: {
+            uid: otherUid,
+            username: profile?.username || 'Unavailable user',
+            profile,
+          },
         },
       });
     }
-    const term = query.trim().toLocaleLowerCase();
 
-    const matchingGroups = groups.filter(
-      (group) => !term || group.name.toLocaleLowerCase().includes(term),
+    for (const group of groups) {
+      const senderId = group.lastMessage?.senderId;
+      const profile = senderId ? conversationProfiles[senderId] : null;
+      threads.push({
+        id: group.id,
+        activity: group.lastMessage?.createdAt?.toMillis() ?? group.createdAt?.toMillis() ?? 0,
+        entry: {
+          type: 'group',
+          value: group,
+          latestSenderName: profile?.displayName?.trim() || profile?.username,
+        },
+      });
+    }
+
+    threads.sort((left, right) =>
+      right.activity - left.activity || left.id.localeCompare(right.id),
     );
 
     // Only offer a new conversation when this person has no existing thread.
@@ -203,18 +228,12 @@ export function MessageFeedScreen() {
       (value) => ({ type: 'friend', value }),
     );
 
-    // Search existing conversations and new friend options together.
-    const matchingPeople = [...conversationEntries, ...friendEntries].filter(
-      (entry) =>
-        entry.type === 'friend' &&
-        (!term || friendSearchText(entry.value).toLocaleLowerCase().includes(term)),
-    );
-
-    return [
-      ...matchingGroups.map((value) => ({ type: 'group' as const, value })),
-      ...matchingPeople,
-    ];
-  }, [friends, friendsUid, groups, query, user, directConversations, directProfiles]);
+    const term = query.trim().toLocaleLowerCase();
+    return [...threads.map(({ entry }) => entry), ...friendEntries].filter((entry) => {
+      const searchText = entry.type === 'group' ? entry.value.name : friendSearchText(entry.value);
+      return !term || searchText.toLocaleLowerCase().includes(term);
+    });
+  }, [friends, friendsUid, groups, query, user, directConversations, conversationProfiles]);
 
   const openEntry = async (entry: Entry) => {
     if (!user || openRequest.current) return;
@@ -290,7 +309,7 @@ export function MessageFeedScreen() {
             contentContainerStyle={entries.length ? styles.list : styles.emptyList}
             keyboardShouldPersistTaps="handled"
             renderItem={({ item }) => (
-              <MessageEntryRow entry={item} onOpen={openEntry} />
+              <MessageEntryRow entry={item} onOpen={openEntry} currentUid={user?.uid} />
             )}
             ListEmptyComponent={<MessageFeedEmptyMessage hasError={groupsError || friendsError || directError} query={query} />}
             showsVerticalScrollIndicator={false}
@@ -308,16 +327,36 @@ function MessageFeedEmptyMessage({ hasError, query }: { hasError: boolean; query
   return <Text style={styles.stateText}>{message}</Text>;
 }
 
-function MessageEntryRow({ entry, onOpen }: { entry: Entry; onOpen: (entry: Entry) => void }) {
+function MessageEntryRow({ entry, onOpen, currentUid }: { entry: Entry; onOpen: (entry: Entry) => void; currentUid?: string }) {
   const isGroup = entry.type === 'group';
   const groupPhotoUri: string | undefined = isGroup ? entry.value.photoDataUrl : undefined;
   const title = isGroup ? entry.value.name : friendDisplayName(entry.value);
+  let preview: string | undefined;
+  if (!isGroup && entry.lastMessage) {
+    const { senderId, text: messageText } = entry.lastMessage;
+    preview = messageText.replace(/\s+/g, ' ').trim() || 'Photo';
+    if (senderId) {
+      const senderName = senderId === currentUid ? 'You' : title;
+      preview = `${senderName}: ${preview}`;
+    }
+  }
+
+  if (entry.type === 'group' && entry.value.lastMessage) {
+    const { senderId, kind, text } = entry.value.lastMessage;
+    const messageText = kind === 'poll'
+      ? 'Poll'
+      : text.replace(/\s+/g, ' ').trim() || 'Photo';
+    const senderName = senderId === currentUid ? 'You' : entry.latestSenderName;
+
+    preview = senderName ? `${senderName}: ${messageText}` : messageText;
+  }
+
   const accessibilityLabel = isGroup ? `Open ${title}` : `Open conversation with ${title}`;
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
+      accessibilityLabel={preview ? `${accessibilityLabel}. Latest message: ${preview}` : accessibilityLabel}
       onPress={() => onOpen(entry)}
       style={({ pressed }) => [styles.row, pressed && styles.pressed]}
     >
@@ -332,7 +371,10 @@ function MessageEntryRow({ entry, onOpen }: { entry: Entry; onOpen: (entry: Entr
       ) : (
         <FriendAvatar friend={entry.value} />
       )}
-      <Text numberOfLines={1} style={styles.name}>{title}</Text>
+      <View style={styles.rowText}>
+        <Text numberOfLines={1} style={styles.name}>{title}</Text>
+        {preview && <Text numberOfLines={1} style={styles.preview}>{preview}</Text>}
+      </View>
       <Ionicons name="chevron-forward" size={20} color={colors.white} />
     </Pressable>
   );
@@ -349,7 +391,9 @@ const styles = StyleSheet.create({
   row: { minHeight: 79, marginHorizontal: spacing.md, paddingHorizontal: spacing.sm, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   avatar: { width: 54, height: 54, borderRadius: 27, backgroundColor: colors.cardLighter },
   groupAvatar: { alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primaryAccent },
-  name: { ...text.header, flex: 1, color: colors.white },
+  rowText: { flex: 1, minWidth: 0 },
+  name: { ...text.header, color: colors.white },
+  preview: { ...text.body, color: colors.white, opacity: 0.72, marginTop: spacing.xs },
   state: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
   stateText: { ...text.body, color: colors.white, textAlign: 'center', lineHeight: 21 },
   errorBanner: { marginHorizontal: spacing.md, marginTop: spacing.sm, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: 10, backgroundColor: 'rgba(237,28,28,0.14)', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
