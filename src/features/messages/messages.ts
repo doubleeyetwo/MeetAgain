@@ -3,14 +3,14 @@ import {
   query,
   orderBy,
   limit,
-  addDoc,
   collection,
+  doc,
   serverTimestamp,
   type Timestamp,
 } from 'firebase/firestore';
 import { db } from '@/config/firebase';
 import { PROFILE_PHOTO_MAX_DATA_URL_LENGTH } from '@/features/auth/profilePhoto';
-import { notifyGroupMessage } from '@/features/notifications/notificationDispatcher';
+import { getGroupHistoryRecipients, notifyGroupMessage, saveMessageWithHistory } from '@/features/notifications/notificationDispatcher';
 
 export const MAX_MESSAGE_LENGTH = 2000;
 
@@ -37,6 +37,15 @@ export type GroupPollMessage = {
 
 export type GroupMessage = GroupTextMessage | GroupPollMessage;
 
+async function saveGroupMessage(groupId: string, senderId: string, text: string, imageDataUrl?: string) {
+  const recipients = await getGroupHistoryRecipients(groupId, senderId);
+  await saveMessageWithHistory({
+    message: doc(collection(db, 'groups', groupId, 'messages')),
+    type: 'group_message', conversationId: groupId, recipients,
+    data: { senderId, text, ...(imageDataUrl ? { imageDataUrl } : {}), createdAt: serverTimestamp() },
+  });
+}
+
 export async function sendGroupMessage(
   groupId: string,
   senderId: string,
@@ -54,15 +63,7 @@ export async function sendGroupMessage(
     throw new Error(`Messages must be ${MAX_MESSAGE_LENGTH} characters or fewer.`);
   }
 
-  // Reference groups/{groupId}/messages using collection().
-  const messagesRef = collection(db, 'groups', groupId, 'messages');
-
-  // Firestore rules will verify that senderId is the authenticated group member.
-  await addDoc(messagesRef, {
-    senderId: senderId,
-    text: trimmedText,
-    createdAt: serverTimestamp(),
-  });
+  await saveGroupMessage(groupId, senderId, trimmedText);
 
   void notifyGroupMessage({
     groupId,
@@ -84,12 +85,7 @@ export async function sendGroupPhoto(
   if (imageDataUrl.length > PROFILE_PHOTO_MAX_DATA_URL_LENGTH || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(imageDataUrl)) {
     throw new Error('Choose a smaller JPEG photo.');
   }
-  await addDoc(collection(db, 'groups', groupId, 'messages'), {
-    senderId,
-    text,
-    imageDataUrl,
-    createdAt: serverTimestamp(),
-  });
+  await saveGroupMessage(groupId, senderId, text, imageDataUrl);
 
   void notifyGroupMessage({
     groupId,

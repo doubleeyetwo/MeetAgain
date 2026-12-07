@@ -6,10 +6,12 @@ import {
   query,
   runTransaction,
   serverTimestamp,
+  Timestamp,
   Transaction,
   where,
 } from 'firebase/firestore';
 import { db } from '@/config/firebase';
+import { notifyFriendRequest } from '@/features/notifications/notificationDispatcher';
 
 export type PublicUser = { uid: string; username: string; displayName: string };
 export type Friendship = {
@@ -54,7 +56,7 @@ export async function sendFriendRequest(senderUid: string, recipient: PublicUser
   const senderRef = doc(db, 'users', senderUid);
   const recipientClaimRef = doc(db, 'usernames', recipient.username);
 
-  await runTransaction(db, async (transaction) => {
+  const send = (withHistory: boolean) => runTransaction(db, async (transaction) => {
     // Recheck all three records within the transaction. A stale search result
     // cannot create a request to the wrong person or duplicate an existing pair.
     const [existing, sender, recipientClaim] = await Promise.all([
@@ -72,6 +74,13 @@ export async function sendFriendRequest(senderUid: string, recipient: PublicUser
     }
     const senderUsername = sender.data().username;
     if (typeof senderUsername !== 'string') throw new Error('Your profile needs a username first.');
+    if (withHistory) {
+      const historyRef = doc(db, 'notifications', `friend_request_${id}_${recipient.uid}`);
+      transaction.set(historyRef, {
+        type: 'friend_request', recipientId: recipient.uid, friendshipId: id,
+        title: 'Friend request', body: 'You received a friend request.', createdAt: serverTimestamp(),
+      });
+    }
     if (existing.exists()) {
       // A declined request can be sent again by its original requester while
       // keeping the same pair document; neither side can create a duplicate.
@@ -89,6 +98,15 @@ export async function sendFriendRequest(senderUid: string, recipient: PublicUser
       updatedAt: serverTimestamp(),
     });
   });
+  try {
+    await send(true);
+  } catch (error) {
+    // Older deployments can still send the request without the history record.
+    if ((error as { code?: string })?.code !== 'permission-denied') throw error;
+    await send(false);
+  }
+  // The transaction can retry, so send only after the request has committed.
+  void notifyFriendRequest(senderUid, recipient.uid).catch(() => {});
 }
 
 export async function respondToFriendRequest(
@@ -99,7 +117,7 @@ export async function respondToFriendRequest(
   if (friendship.recipientId !== recipientUid || friendship.status !== 'pending') {
     throw new Error('Only the recipient can answer a pending request.');
   }
-  await runTransaction(db, async (transaction) => {
+  const respond = (includeHistory: boolean) => runTransaction(db, async (transaction) => {
     const pairRef = doc(db, 'friendships', friendship.id);
     const snapshot = await transaction.get(pairRef);
     const current = snapshot.data();
@@ -108,9 +126,24 @@ export async function respondToFriendRequest(
     }
     if (response === 'accepted') {
       await updateFriendCounts(transaction, { id: snapshot.id, ...current } as Friendship, 1);
+      if (includeHistory) {
+        const revision = current.updatedAt instanceof Timestamp ? String(Math.floor(current.updatedAt.toMillis())) : 'legacy';
+        const requesterId = current.requesterId;
+        transaction.set(doc(db, 'notifications', `friendAccepted_${friendship.id}_${revision}_${requesterId}`), {
+          type: 'friend_accepted', recipientId: requesterId, friendshipId: friendship.id,
+          title: 'Friend request accepted', body: 'Your friend request was accepted.', createdAt: serverTimestamp(),
+        });
+      }
     }
     transaction.update(pairRef, { status: response, updatedAt: serverTimestamp() });
   });
+  try {
+    await respond(response === 'accepted');
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (response !== 'accepted' || !['permission-denied', 'invalid-argument', 'failed-precondition', 'resource-exhausted'].includes(code ?? '')) throw error;
+    await respond(false);
+  }
 }
 
 async function updateFriendCounts(transaction: Transaction, friendship: Friendship, delta: 1 | -1) {

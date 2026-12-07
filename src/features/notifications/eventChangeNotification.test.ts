@@ -1,6 +1,7 @@
 // @ts-nocheck — Executed directly by Node's --experimental-strip-types test runner without @types/node.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import harness from '../../../scripts/events/screenHarness.cjs';
 import {
   buildEventChangeNotificationId,
   buildExpoPushMessages,
@@ -9,6 +10,8 @@ import {
   extractNotificationRoute,
   formatDirectMessageNotification,
   formatEventChangeNotification,
+  formatEventChangePushNotification,
+  formatFriendRequestBody,
   formatGroupMessageNotification,
   formatNewEventNotification,
   sendExpoPushMessages,
@@ -72,9 +75,85 @@ test('formatEventChangeNotification names event, editor, and changed fields', ()
     }),
     {
       title: 'Event #1',
-      body: 'Bob updated the time and location for Event #1',
+      body: 'Bob changed the time and location for Event #1.',
     },
   );
+});
+
+test('includes the old and new titles and combines schedule changes into one description', () => {
+  const notification = formatEventChangeNotification({
+    previousTitle: 'Camp', eventTitle: 'Hike', editorName: 'Spencer', changedFields: ['date', 'time', 'location'],
+  });
+  assert.equal(notification.title, 'Hike');
+  assert.equal(notification.body, 'Spencer renamed “Camp” to “Hike”. They also changed the date, time, and location.');
+});
+
+test('event push includes the new date, time range, and venue without the street address', () => {
+  const start = new Date(2026, 11, 6, 19, 30);
+  const end = new Date(2026, 11, 7, 1, 15);
+  const preview = formatEventChangePushNotification({
+    eventTitle: 'Hike', previousTitle: 'Camp', editorName: 'Spencer', changedFields: ['date', 'time', 'location'],
+  }, { startAtMs: +start, endAtMs: +end, location: { name: 'Trailhead', address: '123 Private Road' } });
+  const date = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+  assert.deepEqual(preview, {
+    title: 'Hike',
+    body: `Spencer renamed “Camp” to “Hike”. They also changed the date for Hike to ${date.format(start)} – ${date.format(end)}, the time to ${time.format(start)} – ${time.format(end)}, and the location to Trailhead.`,
+  });
+});
+
+test('event push omits address-only locations and unchanged fields', () => {
+  const schedule = { startAtMs: +new Date(2026, 11, 6, 12), endAtMs: +new Date(2026, 11, 6, 13), location: '123 Private Road' };
+  const locationOnly = { eventTitle: 'Hike', changedFields: ['location'] };
+  assert.deepEqual(formatEventChangePushNotification(locationOnly, schedule), formatEventChangeNotification(locationOnly));
+  const params = { eventTitle: 'Hike', editorName: 'Spencer' };
+  const date = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+  for (const [field, value] of [
+    ['date', date.format(schedule.startAtMs)],
+    ['time', `${time.format(schedule.startAtMs)} – ${time.format(schedule.endAtMs)}`],
+    ['location', 'Trailhead'],
+  ]) {
+    const { body } = formatEventChangePushNotification({ ...params, changedFields: [field] }, { ...schedule, location: { name: 'Trailhead', address: schedule.location } });
+    assert.equal(body, `Spencer changed the ${field} for Hike to ${value}.`);
+  }
+});
+
+test('friend request copy uses the requester name when available and routes to incoming requests', () => {
+  assert.equal(formatFriendRequestBody(' Spencer '), 'You received a friend request from Spencer.');
+  assert.equal(formatFriendRequestBody(), 'You received a friend request.');
+  assert.deepEqual(extractNotificationRoute({ type: 'friend_request' }), { kind: 'friend_request' });
+});
+
+test('friend request push targets the recipient and honors their opt-out', async () => {
+  let enabled = true;
+  const pushes = [];
+  const { notifyFriendRequest } = harness.loadModule('src/features/notifications/notificationDispatcher.ts', {
+    modules: {
+      '@/config/firebase': { db: {} },
+      '@/data/firestorePaths': harness.loadModule('src/data/firestorePaths.ts'),
+      './eventChangeNotification': {
+        ...harness.loadModule('src/features/notifications/eventChangeNotification.ts'),
+        sendExpoPushMessages: async messages => pushes.push(...messages),
+      },
+      'firebase/firestore': {
+        doc: (_, collection, uid) => ({ collection, uid }),
+        getDoc: async ({ collection, uid }) => {
+          assert.equal(uid, collection === 'publicProfiles' ? 'spencer' : 'alice');
+          return { exists: () => true, data: () => collection === 'publicProfiles'
+            ? { displayName: 'Spencer' }
+            : { enabled, expoPushToken: 'ExponentPushToken[alice_token]' } };
+        },
+      },
+    },
+  });
+  await notifyFriendRequest('spencer', 'alice');
+  enabled = false;
+  await notifyFriendRequest('spencer', 'alice');
+  assert.equal(pushes.length, 1);
+  assert.equal(pushes[0].to, 'ExponentPushToken[alice_token]');
+  assert.equal(pushes[0].body, 'You received a friend request from Spencer.');
+  assert.equal(pushes[0].data.type, 'friend_request');
 });
 
 test('buildEventChangeNotificationId builds deterministic per-recipient keys', () => {

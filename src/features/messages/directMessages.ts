@@ -6,14 +6,13 @@ import {
   query,
   orderBy,
   limit,
-  addDoc,
   collection,
   serverTimestamp,
   doc,
   getDoc,
 } from 'firebase/firestore';
 import { db } from '@/config/firebase';
-import { notifyDirectMessage } from '@/features/notifications/notificationDispatcher';
+import { notifyDirectMessage, saveMessageWithHistory } from '@/features/notifications/notificationDispatcher';
 
 export async function sendDirectMessage(
   conversationId: string,
@@ -59,11 +58,15 @@ export async function sendDirectMessage(
   }
 
   // Rules repeat the sender and friendship checks when the write commits.
-  await addDoc(messagesRef, {
-    senderId: senderId,
-    text: trimmedText,
-    ...(imageDataUrl ? { imageDataUrl } : {}),
-    createdAt: serverTimestamp(),
+  await saveMessageWithHistory({
+    message: doc(messagesRef), conversationId, type: 'direct_message',
+    recipients: (friendship.memberIds as string[]).filter(uid => uid !== senderId),
+    data: {
+      senderId,
+      text: trimmedText,
+      ...(imageDataUrl ? { imageDataUrl } : {}),
+      createdAt: serverTimestamp(),
+    },
   });
 
   void notifyDirectMessage({

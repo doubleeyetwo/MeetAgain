@@ -4,10 +4,10 @@ import {
   onSnapshot,
   serverTimestamp,
   updateDoc,
-  writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
 import { db } from '@/config/firebase';
+import { getGroupHistoryRecipients, saveMessageWithHistory } from '@/features/notifications/notificationDispatcher';
 
 // Firestore rules check each option by index, so these limits must match firestore.rules.
 export const MIN_POLL_OPTIONS = 2;
@@ -103,23 +103,21 @@ export async function sendGroupPoll(
   const pollRef = doc(collection(db, 'groups', groupId, 'polls'));
   const messageRef = doc(db, 'groups', groupId, 'messages', pollRef.id);
   const createdAt = serverTimestamp();
-  const batch = writeBatch(db);
-  batch.set(pollRef, {
+  const poll = {
     createdBy: senderId,
     question: draft.question,
     options: draft.options,
     votes: {},
     durationHours,
     createdAt,
+  };
+  await saveMessageWithHistory({
+    message: messageRef,
+    data: { senderId, type: 'poll', question: draft.question, options: draft.options, createdAt },
+    poll: { ref: pollRef, data: poll },
+    type: 'group_poll', conversationId: groupId,
+    recipients: await getGroupHistoryRecipients(groupId, senderId),
   });
-  batch.set(messageRef, {
-    senderId,
-    type: 'poll',
-    question: draft.question,
-    options: draft.options,
-    createdAt,
-  });
-  await batch.commit();
 }
 
 export function watchPoll(

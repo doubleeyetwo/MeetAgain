@@ -18,9 +18,9 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { deleteDoc, doc, getDoc, onSnapshot, type Timestamp } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, type Timestamp } from 'firebase/firestore';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { saveEventPlanningDraft, saveEventDetails } from '@/features/events/eventEditingService';
+import { deleteEventWithHistory, saveEventPlanningDraft, saveEventDetails } from '@/features/events/eventEditingService';
 import { pickPhotoFromLibrary, takeProfilePhoto } from '@/features/auth/profilePhoto';
 
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -148,7 +148,8 @@ const confirmDeleteEvent = async () => {
   if (!user || !event || event.creatorId !== user.uid || deletingEvent) return;
   setDeletingEvent(true);
   try {
-    await deleteDoc(doc(db, 'events', eventId));
+    if (!user) return;
+    await deleteEventWithHistory(eventId, user.uid);
     setDeleteEventConfirmOpen(false);
     navigation.goBack();
   } catch (err) {
@@ -185,7 +186,7 @@ const closeAddModal = () => {
 };
 
 const handleAddEntry = () => {
-  if (!canManage || !addType || saving) return;
+  if (!canEdit || !addType || saving) return;
   if ((addType === 'item' ? draftItems : draftTasks).length >= MAX_PLANNING_ENTRIES) { eventAlert('Planning Limit', 'Events support up to 20 items and 20 tasks.'); return; }
   const name = newName.trim();
   if (!name) { eventAlert('Missing Name', 'Please enter a name.'); return; }
@@ -193,7 +194,14 @@ const handleAddEntry = () => {
   if (addType === 'item' && (!newPrice.trim() || !validItemPrice(price))) {
     eventAlert('Invalid Price', 'Enter a price between $0 and $1,000,000.'); return;
   }
-  const id = Date.now() * 1000 + Math.floor(Math.random() * 1000);
+  // Appended IDs increase even when entries were previously reordered or the
+  // clock moved backward, so they cannot collide with an existing entry.
+  const entries = addType === 'item' ? draftItems : draftTasks;
+  const id = Math.max(Date.now() * 1000, ...entries.map(entry => entry.id + 1));
+  if (!Number.isSafeInteger(id)) {
+    eventAlert('Unable to Add Entry', 'This event has an invalid planning entry ID.');
+    return;
+  }
   if (addType === 'item') updateDraft('item', entries => [...entries, {id, name, price, completed: false, assigneeId: null}]);
   else updateDraft('task', entries => [...entries, {id, name, completed: false, assigneeId: null}]);
   closeAddModal();
@@ -205,7 +213,7 @@ const handleToggle = (type: 'item' | 'task', id: number) => {
 };
 
 const openPriceEditor = (item: EventItem) => {
-  if (!canManage) return;
+  if (!canEdit || saving) return;
   setEditingPriceId(item.id);
   setEditedPrice(item.price.toFixed(2));
 };
@@ -215,7 +223,7 @@ const closePriceEditor = () => {
   setEditedPrice('');
 };
 const saveEditedPrice = () => {
-  if (!canManage || editingPriceId === null || saving) return;
+  if (!canEdit || editingPriceId === null || saving) return;
   const price = Number(editedPrice.trim());
   if (!editedPrice.trim() || !validItemPrice(price)) {
     eventAlert('Invalid Price', 'Enter a price between $0 and $1,000,000.'); return;
@@ -705,7 +713,7 @@ const handleSave = async () => {
               <View style={styles.planningRight}>
                 <Pressable
                     onPress={() => openPriceEditor(item)}
-                    disabled={saving || !canManage}
+                    disabled={saving || !canEdit}
                     accessibilityLabel={`Edit price for ${item.name}`}
                     >
                     <Text style={styles.planningPrice}>
@@ -727,7 +735,7 @@ const handleSave = async () => {
             </Pressable>
           ))}
 
-          {canManage && <Pressable
+          {canEdit && <Pressable
             style={styles.addButton}
             accessibilityLabel="Add item"
             onPress={() => setAddType('item')}
@@ -776,7 +784,7 @@ const handleSave = async () => {
             </Pressable>
           ))}
 
-          {canManage && <Pressable
+          {canEdit && <Pressable
             style={styles.addButton}
             accessibilityLabel="Add task"
             onPress={() => setAddType('task')}
@@ -976,7 +984,7 @@ const handleSave = async () => {
         <View style={styles.editModalOverlay}>
           <View style={styles.editModalCard}>
             <Text style={styles.editModalTitle}>Delete Event?</Text>
-            <Text>This permanently deletes the event for everyone.</Text>
+            <Text style={styles.deleteEventDescription}>This permanently deletes the event for everyone.</Text>
             <View style={styles.editModalActions}>
               <Pressable
                 style={styles.editModalCancelButton}
@@ -986,7 +994,7 @@ const handleSave = async () => {
                 <Text style={styles.editModalButtonText}>Cancel</Text>
               </Pressable>
               <Pressable
-                style={styles.editModalSaveButton}
+                style={[styles.editModalSaveButton, styles.deleteEventConfirmButton]}
                 disabled={deletingEvent}
                 onPress={() => void confirmDeleteEvent()}
               >
@@ -1378,4 +1386,6 @@ const styles = StyleSheet.create({
     fontFamily: fontFamily.semibold,
     fontSize: 15,
   },
+  deleteEventDescription: { color: colors.white },
+  deleteEventConfirmButton: { backgroundColor: '#B82035' },
 });

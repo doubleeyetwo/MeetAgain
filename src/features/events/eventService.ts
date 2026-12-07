@@ -1,4 +1,5 @@
 import { validatePlanning } from './eventPlanning';
+import { withOptionalEventHistory, writeEventAssignmentHistory } from './eventEditingService';
 
 import {
   collection,
@@ -6,6 +7,7 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  writeBatch,
 } from 'firebase/firestore';
 
 import { db } from '@/config/firebase';
@@ -34,7 +36,7 @@ export async function createEvent(input: CreateEventInput) {
   const eventRef = doc(collection(db, 'events'));
   const eventTitle = input.title.trim() || 'Untitled Event';
 
-  await setDoc(eventRef, {
+  const event = {
     creatorId: input.creatorId,
     // The review screen presents this fallback when the title is blank, so
     // persist the same value accepted by the event rules.
@@ -54,7 +56,18 @@ export async function createEvent(input: CreateEventInput) {
     updatedAt: serverTimestamp(),
     photoURL: input.photoURL,
     location: input.location,
-  });
+  };
+  if ([...input.items, ...input.tasks].some(entry => entry.assigneeId && entry.assigneeId !== input.creatorId)) {
+    await withOptionalEventHistory(includeHistory => {
+      if (!includeHistory) return setDoc(eventRef, event);
+      const batch = writeBatch(db);
+      batch.set(eventRef, event);
+      writeEventAssignmentHistory(batch, eventRef.id, input.creatorId, null, input.items, input.tasks);
+      return batch.commit();
+    });
+  } else {
+    await setDoc(eventRef, event);
+  }
 
   void notifyNewEvent({
     eventId: eventRef.id,

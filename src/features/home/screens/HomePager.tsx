@@ -2,6 +2,7 @@ import { type ComponentRef, useCallback, useRef, useState } from 'react';
 import {
   NativeScrollEvent,
   NativeSyntheticEvent,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -20,6 +21,7 @@ export function HomePager() {
   const [width, setWidth] = useState(0);
   const [openRow, setOpenRow] = useState<string | null>(null);
   const [meetNowTouched, setMeetNowTouched] = useState(false);
+  const [notificationTouched, setNotificationTouched] = useState(false);
   const focused = useIsFocused();
   const scrollViewRef = useRef<ComponentRef<typeof ScrollView>>(null);
 
@@ -27,6 +29,7 @@ export function HomePager() {
   useFocusEffect(useCallback(() => () => {
     setOpenRow(null);
     setMeetNowTouched(false);
+    setNotificationTouched(false);
   }, []));
 
   function selectPage(next: Page) {
@@ -57,11 +60,13 @@ export function HomePager() {
         bounces={false}
         directionalLockEnabled
         showsHorizontalScrollIndicator={false}
-        scrollEnabled={!openRow && !meetNowTouched}
+        scrollEnabled={!openRow && !meetNowTouched && !notificationTouched}
         onScrollBeginDrag={() => {
           if (openRow) setOpenRow(null);
         }}
         onMomentumScrollEnd={handleMomentumScrollEnd}
+        onScroll={Platform.OS === 'web' ? handleMomentumScrollEnd : undefined}
+        scrollEventThrottle={16}
         style={styles.viewport}
         onLayout={event => setWidth(event.nativeEvent.layout.width)}
       >
@@ -78,7 +83,12 @@ export function HomePager() {
             pointerEvents={page === 1 ? 'auto' : 'none'}
             aria-hidden={page !== 1}
           >
-            <NotificationsScreen openRow={openRow} onOpenRowChange={setOpenRow} />
+            <NotificationsScreen
+              active={page === 1}
+              openRow={openRow}
+              onOpenRowChange={setOpenRow}
+              onRowTouchChange={setNotificationTouched}
+            />
           </View>
         )}
       </ScrollView>

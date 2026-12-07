@@ -2,6 +2,7 @@ export type EventScheduleChangeField = 'date' | 'time' | 'location';
 
 export type NotificationRoute =
   | { kind: 'event'; eventId: string }
+  | { kind: 'friend_request'; accepted?: true }
   | {
       kind: 'direct_message';
       directConversationId: string;
@@ -94,7 +95,7 @@ export function detectChangedScheduleFields(
   return changed;
 }
 
-export function formatChangedFieldsList(fields: EventScheduleChangeField[]): string {
+export function formatChangedFieldsList(fields: readonly string[]): string {
   if (fields.length === 0) return 'details';
   if (fields.length === 1) return fields[0];
   if (fields.length === 2) return `${fields[0]} and ${fields[1]}`;
@@ -103,18 +104,81 @@ export function formatChangedFieldsList(fields: EventScheduleChangeField[]): str
 
 export function formatEventChangeNotification(params: {
   eventTitle?: string;
+  previousTitle?: string;
   editorName?: string;
   changedFields: EventScheduleChangeField[];
-}): { title: string; body: string } {
+}, values?: Partial<Record<EventScheduleChangeField, string>>): { title: string; body: string } {
   const title =
     (typeof params.eventTitle === 'string' && params.eventTitle.trim()) || 'Event Updated';
-  const actor =
-    (typeof params.editorName === 'string' && params.editorName.trim()) || 'Someone';
+  const actor = typeof params.editorName === 'string' ? params.editorName.trim() : '';
   const summary = formatChangedFieldsList(params.changedFields);
+  const renamed = params.previousTitle !== undefined && params.previousTitle !== params.eventTitle;
+  // A combined edit stays in one notification. Include the event name once in its schedule sentence.
+  const clauses = params.changedFields.map((field, index) => {
+    const value = values?.[field];
+    return `${field}${index === 0 ? ` for ${title}` : ''}${actor ? '' : ' changed'}${value ? ` to ${value}` : ''}`;
+  });
+  const hasValues = params.changedFields.some(field => values?.[field]);
+  const change = hasValues ? formatChangedFieldsList(clauses.map((clause, index) => index === 0 ? clause : `the ${clause}`)) : `${summary} for ${title}`;
+  const schedule = actor ? `changed the ${change}.` : `The ${change}${hasValues ? '' : ' changed'}.`;
+  if (renamed) {
+    const rename = actor
+      ? `${actor} renamed “${params.previousTitle}” to “${title}”.`
+      : `“${params.previousTitle}” was renamed to “${title}”.`;
+    const afterRename = hasValues
+      ? (actor ? `They also ${schedule}` : schedule)
+      : (actor ? `They also changed the ${summary}.` : `The ${summary} also changed.`);
+    return {
+      title,
+      body: params.changedFields.length > 0 ? `${rename} ${afterRename}` : rename,
+    };
+  }
   return {
     title,
-    body: `${actor} updated the ${summary} for ${title}`,
+    body: actor ? `${actor} ${schedule}` : schedule,
   };
+}
+
+export type EventPushSchedule = {
+  startAtMs: number;
+  endAtMs: number;
+  location?: unknown;
+};
+
+export function formatEventChangePushNotification(
+  params: Parameters<typeof formatEventChangeNotification>[0],
+  schedule: EventPushSchedule,
+): { title: string; body: string } {
+  const start = new Date(schedule.startAtMs);
+  const end = new Date(schedule.endAtMs);
+  const values: Partial<Record<EventScheduleChangeField, string>> = {};
+
+  // Use the same local day the editor sees and include a zone with clock times.
+  if (params.changedFields.includes('date')) {
+    const date = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    const startDate = date.format(start);
+    const endDate = date.format(end);
+    values.date = startDate === endDate ? startDate : `${startDate} – ${endDate}`;
+  }
+  if (params.changedFields.includes('time')) {
+    const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+    values.time = `${time.format(start)} – ${time.format(end)}`;
+  }
+  if (params.changedFields.includes('location')) {
+    // A plain string may be a street address. Only use a separate venue name in push previews.
+    const location = schedule.location;
+    if (location && typeof location === 'object' && 'name' in location && typeof location.name === 'string') {
+      const venue = truncatePreview(location.name, 80);
+      if (venue) values.location = venue;
+    }
+  }
+
+  return formatEventChangeNotification(params, values);
+}
+
+export function formatFriendRequestBody(requesterName?: string): string {
+  const name = requesterName?.trim();
+  return name ? `You received a friend request from ${name}.` : 'You received a friend request.';
 }
 
 function truncatePreview(text: string, maxLength = 140): string {
@@ -201,6 +265,8 @@ export function extractEventIdFromNotificationData(data: unknown): string | null
 export function extractNotificationRoute(data: unknown): NotificationRoute | null {
   if (typeof data !== 'object' || data === null) return null;
   const record = data as Record<string, unknown>;
+
+  if (record.type === 'friend_request') return { kind: 'friend_request' };
 
   if (record.type === 'direct_message') {
     const directConversationId =
