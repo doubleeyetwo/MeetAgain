@@ -3,6 +3,7 @@ import { ActivityIndicator, Animated, Easing, FlatList, Image, Keyboard, Modal, 
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { NativeStackScreenProps, type NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { doc, getDoc, collection, onSnapshot, query, where, } from 'firebase/firestore';
 import { db } from '@/config/firebase';
@@ -10,7 +11,7 @@ import { collections } from '@/data/firestorePaths';
 import { useAuth } from '@/features/auth/AuthContext';
 import { pickChatPhotoFromLibrary } from '@/features/auth/profilePhoto';
 import { colors, gradientDirection, gradients, spacing, text } from '@/theme';
-import { MessagesStackParamList, type AppStackParamList } from '@/navigation/types';
+import { MessagesStackParamList, type AppStackParamList, type MainTabParamList } from '@/navigation/types';
 import { PublicProfile } from '@/types/models';
 import {
   sendGroupMessage,
@@ -65,7 +66,10 @@ export function ConversationScreen({ navigation, route }: Props) {
   const [pollOpen, setPollOpen] = useState(false);
   const [votingPoll, setVotingPoll] = useState<GroupPollMessage | null>(null);
   const canPostToGroup = kind === 'group' && !!groupId;
-  const [groupAccess, setGroupAccess] = useState<{ key: string; state: 'checking' | 'ready' | 'cleanup' | 'unavailable', photoUri?: string }>({ key: conversationKey, state: 'checking' });
+  const [groupAccess, setGroupAccess] = useState<
+    | { key: string; state: 'checking' | 'cleanup' | 'unavailable' }
+    | { key: string; state: 'ready'; memberIds: string[]; photoUri?: string }
+  >({ key: conversationKey, state: 'checking' });
   const groupReady = kind !== 'group' || (groupAccess.key === conversationKey && groupAccess.state === 'ready');
 
   useEffect(() => {
@@ -179,6 +183,7 @@ useEffect(() => {
         setGroupAccess({
           key,
           state: 'ready',
+          memberIds: nextGroup.memberIds,
           photoUri: nextGroup.photoDataUrl,
         });
       }
@@ -427,7 +432,16 @@ useEffect(() => {
     await sendGroupPoll(groupId!, user.uid, question, options, durationHours);
   }
 
-  const groupPhotoUri = groupReady ? groupAccess.photoUri : undefined;
+  const activeGroup = groupReady && groupAccess.state === 'ready' ? groupAccess : null;
+  const groupPhotoUri = activeGroup?.photoUri;
+  const openGroupCalendar = () => {
+    if (!user || !activeGroup) return;
+    navigation.getParent<BottomTabNavigationProp<MainTabParamList>>()?.navigate('Calendar', {
+      screen: 'CalendarHome',
+      pop: true,
+      params: { memberIds: activeGroup.memberIds.filter((uid) => uid !== user.uid) },
+    });
+  };
   const timeline = [
     ...messages.map((message) => ({
       kind: 'message' as const,
@@ -480,7 +494,18 @@ useEffect(() => {
           ) : (
             <Text numberOfLines={1} style={styles.title}>{title}</Text>
           )}
-          <View style={styles.side} />
+          {groupId ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open group calendar"
+              accessibilityState={{ disabled: !activeGroup }}
+              disabled={!activeGroup}
+              onPress={openGroupCalendar}
+              style={styles.side}
+            >
+              <Ionicons name="calendar-outline" size={23} color={activeGroup ? colors.white : colors.cardLighter} />
+            </Pressable>
+          ) : <View style={styles.side} />}
         </View>
         {/* LOAD MESSAGES HERE */}
         <View style={styles.chatBody}>
@@ -521,8 +546,15 @@ useEffect(() => {
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`Open event: ${event.title}`}
-                      onPress={() => navigation.getParent<NativeStackNavigationProp<AppStackParamList>>()
-                        ?.navigate('EventDetails', { eventId: event.id })}
+                      onPress={() => {
+                        const eventId = event.id;
+                        if (event.endAt.getTime() <= Date.now()) {
+                          navigation.navigate('PastEvent', { eventId });
+                          return;
+                        }
+                        navigation.getParent<NativeStackNavigationProp<AppStackParamList>>()
+                          ?.navigate('EventDetails', { eventId });
+                      }}
                     >
                       <EventChatCard
                         eventId={event.id}
