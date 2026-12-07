@@ -6,7 +6,7 @@ import {
   query,
   orderBy,
   limit,
-  addDoc,
+  writeBatch,
   collection,
   serverTimestamp,
   doc,
@@ -37,8 +37,8 @@ export async function sendDirectMessage(
     throw new Error('Choose a smaller JPEG photo.');
   }
 
-  // Reference directConversations/{conversationId}/messages using collection().
-  const messagesRef = collection(db, 'directConversations', conversationId, 'messages');
+  const conversationRef = doc(db, 'directConversations', conversationId);
+  const messagesRef = collection(conversationRef, 'messages');
 
   // Load the friendship record so the client can avoid sending through stale or malformed relationships.
   const friendshipRef = doc(db, 'friendships', conversationId);
@@ -58,13 +58,21 @@ export async function sendDirectMessage(
     throw new Error('You are no longer friends with this user.');
   }
 
+  const messageRef = doc(messagesRef);
+  const batch = writeBatch(db);
+  const createdAt = serverTimestamp();
+
   // Rules repeat the sender and friendship checks when the write commits.
-  await addDoc(messagesRef, {
+  batch.set(messageRef, {
     senderId: senderId,
     text: trimmedText,
     ...(imageDataUrl ? { imageDataUrl } : {}),
-    createdAt: serverTimestamp(),
+    createdAt,
   });
+  batch.update(conversationRef, {
+    lastMessage: { messageId: messageRef.id, senderId, text: trimmedText, createdAt },
+  });
+  await batch.commit();
 
   void notifyDirectMessage({
     conversationId,

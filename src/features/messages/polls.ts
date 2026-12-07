@@ -119,6 +119,19 @@ export async function sendGroupPoll(
     options: draft.options,
     createdAt,
   });
+
+  const groupRef = doc(db, 'groups', groupId);
+
+  batch.update(groupRef, {
+    lastMessage: {
+      messageId: messageRef.id,
+      senderId,
+      kind: 'poll',
+      text: draft.question,
+      createdAt,
+    },
+  });
+
   await batch.commit();
 }
 

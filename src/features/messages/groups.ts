@@ -37,6 +37,15 @@ export type Group = {
   adminIds: string[];
   createdAt: Timestamp;
   updatedAt: Timestamp;
+  lastMessage?: GroupMessageSummary;
+};
+
+type GroupMessageSummary = {
+  messageId: string;
+  senderId: string;
+  kind: 'message' | 'poll';
+  text: string;
+  createdAt: Timestamp | null;
 };
 
 // The separator cannot occur in a Firebase Auth UID accepted by friendshipId.

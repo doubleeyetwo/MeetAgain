@@ -3,9 +3,10 @@ import {
   query,
   orderBy,
   limit,
-  addDoc,
   collection,
+  doc,
   serverTimestamp,
+  writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
 import { db } from '@/config/firebase';
@@ -54,15 +55,30 @@ export async function sendGroupMessage(
     throw new Error(`Messages must be ${MAX_MESSAGE_LENGTH} characters or fewer.`);
   }
 
-  // Reference groups/{groupId}/messages using collection().
   const messagesRef = collection(db, 'groups', groupId, 'messages');
+  const messageRef = doc(messagesRef);
+  const createdAt = serverTimestamp();
+  const batch = writeBatch(db);
 
-  // Firestore rules will verify that senderId is the authenticated group member.
-  await addDoc(messagesRef, {
-    senderId: senderId,
+  batch.set(messageRef, {
+    senderId,
     text: trimmedText,
-    createdAt: serverTimestamp(),
+    createdAt,
   });
+
+  const groupRef = doc(db, 'groups', groupId);
+
+  batch.update(groupRef, {
+    lastMessage: {
+      messageId: messageRef.id,
+      senderId,
+      kind: 'message',
+      text: trimmedText,
+      createdAt,
+    },
+  });
+
+  await batch.commit();
 
   void notifyGroupMessage({
     groupId,
@@ -84,12 +100,30 @@ export async function sendGroupPhoto(
   if (imageDataUrl.length > PROFILE_PHOTO_MAX_DATA_URL_LENGTH || !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(imageDataUrl)) {
     throw new Error('Choose a smaller JPEG photo.');
   }
-  await addDoc(collection(db, 'groups', groupId, 'messages'), {
+  const messagesRef = collection(db, 'groups', groupId, 'messages');
+  const messageRef = doc(messagesRef);
+  const groupRef = doc(db, 'groups', groupId);
+  const createdAt = serverTimestamp();
+  const batch = writeBatch(db);
+
+  batch.set(messageRef, {
     senderId,
     text,
     imageDataUrl,
-    createdAt: serverTimestamp(),
+    createdAt,
   });
+
+  batch.update(groupRef, {
+    lastMessage: {
+      messageId: messageRef.id,
+      senderId,
+      kind: 'message',
+      text,
+      createdAt,
+    },
+  });
+
+  await batch.commit();
 
   void notifyGroupMessage({
     groupId,
