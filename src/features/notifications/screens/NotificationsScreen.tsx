@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -13,7 +13,7 @@ import type { AppStackParamList } from '@/navigation/types';
 import { colors, spacing, text } from '@/theme';
 import { NotificationRow, notificationText } from '../components/NotificationRow';
 import { formatEventChangeNotification, formatFriendRequestBody } from '../eventChangeNotification';
-import { deleteNotificationFromHistory, subscribeToNotificationHistory } from '../notificationHistory';
+import { deleteNotificationsFromHistory, describeGroupedNotification, groupNotificationHistory, subscribeToNotificationHistory } from '../notificationHistory';
 import type { HistoryTarget, Notification } from '../notificationHistory';
 import { openNotificationRoute } from '../notificationNavigation';
 
@@ -47,12 +47,15 @@ function NotificationHistoryView({ uid, authLoading, active, openRow, onOpenRowC
   const [dismissError, setDismissError] = useState(false);
   const [openError, setOpenError] = useState(false);
   const [senderNames, setSenderNames] = useState<Record<string, string>>({});
+  const [groupLabels, setGroupLabels] = useState<Record<string, string>>({});
   const [assignmentEvents, setAssignmentEvents] = useState<Record<string, { title?: string; creatorId?: string }>>({});
   const lookedUp = useRef(new Set<string>());
   const lookedUpEvents = useRef(new Set<string>());
+  const lookedUpGroups = useRef(new Set<string>());
   const openAttempt = useRef(0);
   const navigation = useNavigation<NativeStackNavigationProp<AppStackParamList>>();
   const notifications = history.status === 'ready' ? history.notifications : emptyHistory;
+  const rows = useMemo(() => groupNotificationHistory(notifications), [notifications]);
 
   useEffect(() => {
     for (const { senderId: recordedSender, target, assignmentType } of notifications) {
@@ -107,12 +110,28 @@ function NotificationHistoryView({ uid, authLoading, active, openRow, onOpenRowC
     }
   }, [notifications, uid]);
 
-  async function dismiss(id: string): Promise<boolean> {
+  useEffect(() => {
+    if (!uid) return;
+    for (const { id, target, records, pollId } of rows) {
+      if (!records || target?.kind !== 'group_message' || lookedUpGroups.current.has(id)) continue;
+      lookedUpGroups.current.add(id);
+      const group = doc(db, 'groups', target.conversationId);
+      const source = pollId ? doc(group, 'polls', pollId) : group;
+      void getDocFromServer(source).then(snapshot => {
+        if (auth.currentUser?.uid !== uid) return;
+        const data = snapshot.data();
+        const label = pollId ? data?.question : data?.name;
+        if (typeof label === 'string' && label.trim()) setGroupLabels(previous => ({ ...previous, [id]: label.trim() }));
+      }).catch(() => { lookedUpGroups.current.delete(id); });
+    }
+  }, [rows, uid]);
+
+  async function dismiss(ids: readonly string[]): Promise<boolean> {
     onOpenRowChange(null);
     setDismissError(false);
     try {
       // The snapshot removes the pending deletion and restores it if Firestore rejects it.
-      await deleteNotificationFromHistory(db, id);
+      await deleteNotificationsFromHistory(db, ids);
       return true;
     } catch {
       setDismissError(true);
@@ -186,13 +205,15 @@ function NotificationHistoryView({ uid, authLoading, active, openRow, onOpenRowC
             <Text accessibilityRole="alert" style={styles.emptyTitle}>Couldn’t load notifications</Text>
             <Text style={styles.emptySubtitle}>Leave the Home tab and return to try again.</Text>
           </View>
-        ) : notifications.length ? (
+        ) : rows.length ? (
           <ScrollView contentContainerStyle={styles.list}>
-            {notifications.map(notification => {
-              const { target } = notification;
+            {rows.map(notification => {
+              const { target, records } = notification;
               const sender = notification.senderId && senderNames[notification.senderId];
               let description = notification.description;
-              if (notification.assignmentType) {
+              if (records) {
+                description = describeGroupedNotification(notification, senderNames, groupLabels[notification.id]);
+              } else if (notification.assignmentType) {
                 const event = target?.kind === 'event' ? assignmentEvents[target.eventId] : undefined;
                 const assigner = sender || (event?.creatorId && senderNames[event.creatorId]);
                 const entry = notification.assignmentType === 'task' ? 'a task' : 'an item';
@@ -210,9 +231,10 @@ function NotificationHistoryView({ uid, authLoading, active, openRow, onOpenRowC
               return <NotificationRow
                 key={notification.id}
                 notification={description === notification.description ? notification : { ...notification, description }}
+                grouped={Boolean(records)}
                 open={openRow === notification.id}
                 onOpenChange={open => onOpenRowChange(open ? notification.id : null)}
-                onDismiss={() => dismiss(notification.id)}
+                onDismiss={() => dismiss(records ? records.map(record => record.id) : [notification.id])}
                 onOpen={target ? () => void openTarget(target) : undefined}
                 onTouchChange={onRowTouchChange}
               />;

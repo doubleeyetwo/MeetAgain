@@ -97,6 +97,176 @@ test('friend-request history is written only with a new or reopened pending requ
   await assertFails(setDoc(senderRow, payload()));
 });
 
+test('poll vote history records only the first vote and cannot replay after dismissal', async () => {
+  const groupId = 'pollVoteGroup';
+  const pollId = 'firstVotePoll';
+  const voteId = (voterId, sourcePollId = pollId) =>
+    `groupPollVote_${groupId.length}_${groupId}_${sourcePollId.length}_${sourcePollId}_${voterId.length}_${voterId}`;
+  await seed([
+    [`groups/${groupId}`, { memberIds: ['alice', 'bob', 'carol'], deleting: false }],
+    [`groups/${groupId}/polls/${pollId}`, {
+      createdBy: 'alice', question: 'Where?', options: ['Park', 'Cafe', 'Home'], votes: {},
+      createdAt: firestore.Timestamp.fromMillis(Date.now()),
+    }],
+    [`groups/${groupId}/polls/forgedRecipientPoll`, {
+      createdBy: 'alice', question: 'Where else?', options: ['Park', 'Cafe'], votes: {},
+      createdAt: firestore.Timestamp.fromMillis(Date.now()),
+    }],
+    [`groups/${groupId}/polls/invalidVotePoll`, {
+      createdBy: 'alice', question: 'Invalid?', options: ['Park', 'Cafe'], votes: {},
+      createdAt: firestore.Timestamp.fromMillis(Date.now()),
+    }],
+    [`groups/${groupId}/polls/expiredPoll`, {
+      createdBy: 'alice', question: 'Expired?', options: ['Park', 'Cafe'], votes: {}, durationHours: 1,
+      createdAt: firestore.Timestamp.fromMillis(Date.now() - 2 * 60 * 60 * 1000),
+    }],
+  ]);
+
+  const bob = env.authenticatedContext('bob').firestore();
+  const alice = env.authenticatedContext('alice').firestore();
+  const outsider = env.authenticatedContext('dave').firestore();
+  const carol = env.authenticatedContext('carol').firestore();
+  const vote = loadWriters(bob).castPollVote;
+  const carolVote = loadWriters(carol).castPollVote;
+  const pollRef = doc(bob, 'groups', groupId, 'polls', pollId);
+  const historyRef = doc(alice, 'notifications', voteId('bob'));
+  const carolHistoryRef = doc(alice, 'notifications', voteId('carol'));
+
+  // Racing first votes serialize on the poll. Exactly one creates the row;
+  // the retry changes/keeps the vote without generating a second notification.
+  await Promise.all([
+    vote(groupId, pollId, 'bob', 0),
+    vote(groupId, pollId, 'bob', 1),
+    carolVote(groupId, pollId, 'carol', 2),
+  ]);
+  const persistedVotes = (await getDoc(pollRef)).data().votes;
+  const firstVote = persistedVotes.bob;
+  assert.ok(firstVote === 0 || firstVote === 1);
+  assert.equal(persistedVotes.carol, 2);
+  const firstRow = await assertSucceeds(getDoc(historyRef));
+  const carolRow = await assertSucceeds(getDoc(carolHistoryRef));
+  assert.equal(carolRow.data().senderId, 'carol');
+  assert.equal(carolRow.data().recipientId, 'alice');
+  assert.deepEqual(Object.keys(firstRow.data()).sort(), [
+    'body', 'conversationId', 'createdAt', 'pollId', 'recipientId', 'senderId', 'title', 'type',
+  ]);
+  assert.equal(firstRow.data().type, 'group_poll_vote');
+  assert.equal(firstRow.data().senderId, 'bob');
+  assert.equal(firstRow.data().recipientId, 'alice');
+  assert.equal(firstRow.data().conversationId, groupId);
+  assert.equal(firstRow.data().pollId, pollId);
+  assert.equal(firstRow.data().title, 'Poll vote');
+  assert.equal(firstRow.data().body, 'A member voted in a poll.');
+  assert.equal(firstRow.data().createdAt.toMillis() > 0, true);
+
+  await assert.rejects(loadWriters(outsider).castPollVote(groupId, pollId, 'dave', 2));
+  await assert.rejects(loadWriters(env.unauthenticatedContext().firestore()).castPollVote(groupId, pollId, 'bob', 2));
+
+  // Repeating the existing choice succeeds without adding a second row.
+  await vote(groupId, pollId, 'bob', firstVote);
+  assert.equal((await assertSucceeds(getDoc(historyRef))).data().type, 'group_poll_vote');
+
+  // Later vote changes keep working but never create a replacement history row.
+  await vote(groupId, pollId, 'bob', 2);
+  assert.equal((await getDoc(pollRef)).data().votes.bob, 2);
+  await assertSucceeds(deleteDoc(historyRef));
+  await vote(groupId, pollId, 'bob', 0);
+  await env.withSecurityRulesDisabled(async context => {
+    assert.equal((await getDoc(doc(context.firestore(), 'notifications', voteId('bob')))).exists(), false);
+  });
+
+  // Replaying the old record without a first-vote source transition is denied.
+  await assertFails(setDoc(historyRef, {
+    type: 'group_poll_vote', senderId: 'bob', recipientId: 'alice', conversationId: groupId, pollId,
+    title: 'Poll vote', body: 'A member voted in a poll.', createdAt: serverTimestamp(),
+  }));
+  // A current member cannot redirect a first-vote record to another member.
+  const forged = writeBatch(bob);
+  forged.update(doc(bob, 'groups', groupId, 'polls', 'forgedRecipientPoll'), { 'votes.bob': 0 });
+  forged.set(doc(bob, 'notifications', voteId('bob', 'forgedRecipientPoll')), {
+    type: 'group_poll_vote', senderId: 'bob', recipientId: 'carol', conversationId: groupId, pollId: 'forgedRecipientPoll',
+    title: 'Poll vote', body: 'A member voted in a poll.', createdAt: serverTimestamp(),
+  });
+  await assertFails(forged.commit());
+
+  // Invalid and expired first votes are denied by the existing vote rules and
+  // leave both the poll and history collection unchanged.
+  await assert.rejects(vote(groupId, 'invalidVotePoll', 'bob', 4));
+  await assert.rejects(vote(groupId, 'expiredPoll', 'bob', 0));
+  await env.withSecurityRulesDisabled(async context => {
+    const db = context.firestore();
+    for (const id of ['invalidVotePoll', 'expiredPoll']) {
+      assert.deepEqual((await getDoc(doc(db, 'groups', groupId, 'polls', id))).data().votes, {});
+      assert.equal((await getDoc(doc(db, 'notifications', voteId('bob', id)))).exists(), false);
+    }
+  });
+});
+
+test('poll vote history is separate per poll and creator votes do not notify themselves', async () => {
+  const groupId = 'pollVoteSeparate';
+  const members = ['alice', 'bob'];
+  await seed([
+    [`groups/${groupId}`, { memberIds: members, deleting: false }],
+    [`groups/${groupId}/polls/first_poll`, {
+      createdBy: 'alice', question: 'First?', options: ['A', 'B'], votes: {}, createdAt: firestore.Timestamp.fromMillis(Date.now()),
+    }],
+    [`groups/${groupId}/polls/second_poll`, {
+      createdBy: 'alice', question: 'Second?', options: ['A', 'B'], votes: {}, createdAt: firestore.Timestamp.fromMillis(Date.now()),
+    }],
+    [`groups/${groupId}/polls/creator_poll`, {
+      createdBy: 'alice', question: 'Self?', options: ['A', 'B'], votes: {}, createdAt: firestore.Timestamp.fromMillis(Date.now()),
+    }],
+  ]);
+  const bob = env.authenticatedContext('bob').firestore();
+  const alice = env.authenticatedContext('alice').firestore();
+  const writer = loadWriters(bob);
+  await writer.castPollVote(groupId, 'first_poll', 'bob', 0);
+  await writer.castPollVote(groupId, 'second_poll', 'bob', 1);
+  const firstId = `groupPollVote_${groupId.length}_${groupId}_10_first_poll_3_bob`;
+  const secondId = `groupPollVote_${groupId.length}_${groupId}_11_second_poll_3_bob`;
+  assert.equal((await assertSucceeds(getDoc(doc(alice, 'notifications', firstId)))).data().pollId, 'first_poll');
+  assert.equal((await assertSucceeds(getDoc(doc(alice, 'notifications', secondId)))).data().pollId, 'second_poll');
+  assert.notEqual(firstId, secondId);
+
+  await loadWriters(alice).castPollVote(groupId, 'creator_poll', 'alice', 1);
+  await env.withSecurityRulesDisabled(async context => {
+    const selfVoteHistory = await getDocs(query(collection(context.firestore(), 'notifications'), where('pollId', '==', 'creator_poll')));
+    assert.equal(selfVoteHistory.size, 0);
+  });
+});
+
+test('grouped dismissal persists for a text and photo while a new message arrives', async () => {
+  const groupId = 'dismissGroupMessage';
+  await seed([[`groups/${groupId}`, { memberIds: ['alice', 'bob'], createdBy: 'alice', adminIds: ['alice'], deleting: false }]]);
+  const alice = env.authenticatedContext('alice').firestore();
+  const bob = env.authenticatedContext('bob').firestore();
+  const writers = loadWriters(alice);
+  const { deleteNotificationsFromHistory } = harness.loadModule('src/features/notifications/notificationHistory.ts', {
+    modules: {
+      'firebase/firestore': firestore,
+      '@/data/firestorePaths': { collections: { notifications: 'notifications' } },
+      './eventChangeNotification': {},
+    },
+  });
+  const history = async database => (await firestore.getDocsFromServer(
+    query(collection(database, 'notifications'), where('recipientId', '==', 'bob')),
+  )).docs.filter(snapshot => snapshot.data().type === 'group_message' && snapshot.data().conversationId === groupId);
+
+  await writers.sendGroupMessage(groupId, 'alice', 'First update');
+  await writers.sendGroupPhoto(groupId, 'alice', 'data:image/jpeg;base64,YQ==', '');
+  const captured = (await history(bob)).map(snapshot => snapshot.id);
+  assert.equal(captured.length, 2);
+  await Promise.all([
+    deleteNotificationsFromHistory(bob, captured),
+    writers.sendGroupMessage(groupId, 'alice', 'Second update'),
+  ]);
+  const reloaded = env.authenticatedContext('bob').firestore();
+  const remaining = await history(reloaded);
+  assert.equal(remaining.length, 1);
+  assert.equal(captured.includes(remaining[0].id), false);
+  assert.equal('readAt' in remaining[0].data(), false);
+});
+
 function loadWriters(db) {
   // Firestore checks the prototype of objects, including nested maps. The VM
   // creates those in another realm, so convert plain data into this realm.
@@ -121,6 +291,7 @@ function loadWriters(db) {
         const batch = writeBatch(database);
         return { ...normalizeWriter(batch), commit: () => batch.commit() };
       },
+      updateDoc: (ref, data) => updateDoc(ref, normalize(data)),
       setDoc: (ref, data) => setDoc(ref, normalize(data)),
       runTransaction: (database, update) => firestore.runTransaction(database, transaction =>
         update({ ...normalizeWriter(transaction), get: ref => transaction.get(ref) })),

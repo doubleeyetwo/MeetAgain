@@ -1352,6 +1352,46 @@ service cloud.firestore {
           && before.recipientId == request.auth.uid && before.requesterId == data.recipientId
           && data.title == 'Friend request accepted' && data.body == 'Your friend request was accepted.';
       }
+      function pollVoteHistoryId(groupId, pollId, voterId) {
+        // Length prefixes keep component boundaries unambiguous in the key.
+        return 'groupPollVote_' + string(groupId.size()) + '_' + groupId + '_'
+          + string(pollId.size()) + '_' + pollId + '_' + string(voterId.size()) + '_' + voterId;
+      }
+      function validPollVoteHistory() {
+        let data = request.resource.data;
+        let group = /databases/$(database)/documents/groups/$(data.conversationId);
+        let poll = /databases/$(database)/documents/groups/$(data.conversationId)/polls/$(data.pollId);
+        let before = get(poll).data;
+        let after = getAfter(poll).data;
+        let members = getAfter(group).data.memberIds;
+        let beforeVotes = before.votes;
+        let afterVotes = after.votes;
+        let choice = afterVotes.get(request.auth.uid, -1);
+        return data.keys().hasAll(['type', 'senderId', 'recipientId', 'conversationId', 'pollId', 'title', 'body', 'createdAt'])
+          && data.keys().hasOnly(['type', 'senderId', 'recipientId', 'conversationId', 'pollId', 'title', 'body', 'createdAt'])
+          && validHistoryRecipient(data)
+          && data.senderId == request.auth.uid
+          && data.conversationId is string && data.conversationId.size() > 0 && data.conversationId.size() <= 128
+          && data.conversationId.matches('[^/]+')
+          && data.pollId is string && data.pollId.size() > 0 && data.pollId.size() <= 128
+          && data.pollId.matches('[^/]+')
+          && notificationId == pollVoteHistoryId(data.conversationId, data.pollId, data.senderId)
+          && data.recipientId == before.createdBy && data.recipientId in members
+          && data.senderId in members && data.senderId != data.recipientId
+          && data.title == 'Poll vote' && data.body == 'A member voted in a poll.'
+          // History is allowed only with the authenticated member's first vote.
+          && beforeVotes is map && afterVotes is map
+          && !beforeVotes.keys().hasAny([data.senderId])
+          && afterVotes.keys().hasAny([data.senderId])
+          && afterVotes.diff(beforeVotes).affectedKeys().hasOnly([data.senderId])
+          && before.options is list && choice is int && choice >= 0 && choice < before.options.size()
+          && after.diff(before).affectedKeys().hasOnly(['votes'])
+          && after.createdBy == before.createdBy
+          && !before.keys().hasAny(['endedAt'])
+          && (!before.keys().hasAny(['durationHours'])
+            || request.time < before.createdAt + duration.value(before.durationHours, 'h'))
+          && getAfter(group).data.get('deleting', false) == false;
+      }
       function validMessageHistory(parentCollection) {
         let data = request.resource.data;
         let conversation = /databases/$(database)/documents/$(parentCollection)/$(data.conversationId);
@@ -1416,6 +1456,7 @@ service cloud.firestore {
         (request.resource.data.type == 'direct_message' && validMessageHistory('directConversations'))
         || (request.resource.data.type in ['group_message', 'group_poll'] && validMessageHistory('groups'))
         || (request.resource.data.type == 'friend_request' && validFriendRequestHistory())
+        || (request.resource.data.type == 'group_poll_vote' && validPollVoteHistory())
       );
       allow create: if request.auth != null
         && request.resource.data.type == 'friend_accepted' && validFriendAcceptedHistory();

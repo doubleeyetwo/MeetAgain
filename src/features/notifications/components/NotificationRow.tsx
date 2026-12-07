@@ -14,6 +14,7 @@ const categoryStyle = {
   direct_message: { icon: 'chatbubble-outline', background: '#1E486D', foreground: '#B9E0FF' },
   group_message: { icon: 'chatbubbles-outline', background: '#1B545A', foreground: '#A6F2F0' },
   group_poll: { icon: 'stats-chart-outline', background: '#62355C', foreground: '#FAC6F1' },
+  group_poll_vote: { icon: 'stats-chart-outline', background: '#62355C', foreground: '#FAC6F1' },
   friend_request: { icon: 'person-add-outline', background: '#3A5630', foreground: '#D3EAA8' },
   friend_accepted: { icon: 'people-outline', background: '#28644E', foreground: '#80E5B0' },
 } satisfies Record<NotificationCategory, {
@@ -35,6 +36,7 @@ function springTo(offset: Animated.Value, open: boolean) {
 
 type Props = {
   notification: Notification;
+  grouped?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onDismiss: () => Promise<boolean>;
@@ -42,13 +44,14 @@ type Props = {
   onTouchChange?: (active: boolean) => void;
 };
 
-export function NotificationRow({ notification, open, onOpenChange, onDismiss, onOpen, onTouchChange }: Props) {
+export function NotificationRow({ notification, grouped, open, onOpenChange, onDismiss, onOpen, onTouchChange }: Props) {
   const offset = useRef(new Animated.Value(0)).current;
   const width = useRef(0);
   const dismissing = useRef(false);
   const dragged = useRef(false);
   const mounted = useRef(false);
   const touching = useRef(false);
+  const dismissAtTouch = useRef<Props['onDismiss'] | undefined>(undefined);
   const pointer = useRef<{ id: number; x: number; y: number; horizontal?: boolean } | null>(null);
   const category = categoryStyle[notification.category];
 
@@ -73,6 +76,8 @@ export function NotificationRow({ notification, open, onOpenChange, onDismiss, o
   function startTouch() {
     dragged.current = false;
     touching.current = true;
+    // Keep the records shown when the swipe began, even if a new one arrives mid-gesture.
+    dismissAtTouch.current = onDismiss;
     onTouchChange?.(true);
   }
 
@@ -80,7 +85,7 @@ export function NotificationRow({ notification, open, onOpenChange, onDismiss, o
     if (!dismissing.current) springTo(offset, open);
   }, [offset, open]);
 
-  function dismiss() {
+  function dismiss(dismissRecords: Props['onDismiss']) {
     if (dismissing.current) return;
     dismissing.current = true;
     Animated.timing(offset, {
@@ -92,10 +97,10 @@ export function NotificationRow({ notification, open, onOpenChange, onDismiss, o
         dismissing.current = false;
         return;
       }
-      const deleted = await onDismiss();
+      const deleted = await dismissRecords();
       dismissing.current = false;
-      // If the snapshot did not unmount the row, return it to its closed position.
-      if (!deleted && mounted.current) springTo(offset, false);
+      // A grouped row can survive a successful delete when a new record arrives.
+      if (mounted.current && (!deleted || grouped)) springTo(offset, false);
     });
   }
 
@@ -114,7 +119,9 @@ export function NotificationRow({ notification, open, onOpenChange, onDismiss, o
 
   function finishSwipe(dx: number) {
     const distance = -(start + dx);
-    if (distance >= Math.max(actionWidth + 24, width.current * 0.48)) dismiss();
+    const dismissRecords = dismissAtTouch.current ?? onDismiss;
+    dismissAtTouch.current = undefined;
+    if (distance >= Math.max(actionWidth + 24, width.current * 0.48)) dismiss(dismissRecords);
     else settle(distance >= actionWidth / 2);
   }
 
@@ -134,7 +141,7 @@ export function NotificationRow({ notification, open, onOpenChange, onDismiss, o
       endTouch();
       finishSwipe(dx);
     },
-    onPanResponderTerminate: () => { endTouch(); settle(open); },
+    onPanResponderTerminate: () => { dismissAtTouch.current = undefined; endTouch(); settle(open); },
   });
 
   // React Native Web forwards DOM pointer events. Keep the initial press on
@@ -144,6 +151,7 @@ export function NotificationRow({ notification, open, onOpenChange, onDismiss, o
     if (pointer.current.horizontal) settle(open);
     dragged.current = true;
     pointer.current = null;
+    dismissAtTouch.current = undefined;
     endTouch();
   }
 
@@ -171,6 +179,7 @@ export function NotificationRow({ notification, open, onOpenChange, onDismiss, o
       pointer.current = null;
       endTouch();
       if (tracking.horizontal) finishSwipe(event.clientX - tracking.x);
+      else dismissAtTouch.current = undefined;
     },
     onPointerCancel: cancelPointer,
     onLostPointerCapture(event: PointerEvent<HTMLElement>) {
@@ -194,7 +203,7 @@ export function NotificationRow({ notification, open, onOpenChange, onDismiss, o
         pointerEvents={open ? 'auto' : 'none'}
         aria-hidden={!open}
       >
-        <Pressable accessibilityRole="button" accessibilityLabel={`Dismiss ${notification.description}`} onPress={dismiss} style={styles.deleteButton}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Dismiss ${notification.description}`} onPress={() => dismiss(onDismiss)} style={styles.deleteButton}>
           <Ionicons name="trash-outline" size={24} color={categoryStyle.event_cancellation.foreground} />
         </Pressable>
       </Animated.View>
