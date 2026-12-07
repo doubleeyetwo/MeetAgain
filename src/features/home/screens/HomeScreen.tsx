@@ -51,7 +51,11 @@ type SavedEvent = {
   reminderMinutesBefore?: number | null;
 };
 
-export function HomeScreen() {
+export function HomeScreen({
+  onMeetNowTouchChange,
+}: {
+  onMeetNowTouchChange?: (active: boolean) => void;
+} = {}) {
   const { user } = useAuth();
 
   const navigation =
@@ -248,30 +252,31 @@ export function HomeScreen() {
         style={styles.screen}
         edges={['top', 'left', 'right']}
       >
-        <ScrollView
-          style={styles.scrollView}
-          contentContainerStyle={styles.content}
-          showsVerticalScrollIndicator={false}
-        >
-          {/* MEETNOW - accepted friends whose status has not expired. */}
-          <MeetNowBar
-            friends={meetNowPeople}
-            available={meetNowStatus.available}
-            onToggle={meetNowStatus.toggle}
-            toggleDisabled={
-              !user?.uid || meetNowStatus.loading || meetNowStatus.saving
-            }
-            loading={meetNowFriends.loading}
-            error={meetNowFriends.error}
-            statusError={meetNowStatus.error}
-          />
+        {/* MEETNOW - accepted friends whose status has not expired. */}
+        <MeetNowBar
+          friends={meetNowPeople}
+          available={meetNowStatus.available}
+          onToggle={meetNowStatus.toggle}
+          toggleDisabled={
+            !user?.uid || meetNowStatus.loading || meetNowStatus.saving
+          }
+          loading={meetNowFriends.loading}
+          error={meetNowFriends.error}
+          statusError={meetNowStatus.error}
+          onCarouselTouchChange={onMeetNowTouchChange}
+        />
 
-          {/* UPCOMING EVENTS */}
-          <View style={styles.upcomingSection}>
-            <Text style={styles.sectionTitle}>
-              Upcoming
-            </Text>
+        {/* UPCOMING EVENTS */}
+        <View style={styles.upcomingSection}>
+          <Text style={styles.sectionTitle}>
+            Upcoming
+          </Text>
 
+          <ScrollView
+            style={styles.scrollView}
+            contentContainerStyle={styles.content}
+            showsVerticalScrollIndicator={false}
+          >
             {loading ? (
               <View style={styles.centerState}>
                 <ActivityIndicator
@@ -341,8 +346,8 @@ export function HomeScreen() {
                 />
               ))
             )}
-          </View>
-        </ScrollView>
+          </ScrollView>
+        </View>
       </SafeAreaView>
     </LinearGradient>
   );
@@ -356,9 +361,10 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   content: {
-    paddingBottom: spacing.xxl,
+    paddingBottom: spacing.xxl + spacing.xl,
   },
   upcomingSection: {
+    flex: 1,
     paddingHorizontal: spacing.md,
   },
   sectionTitle: {

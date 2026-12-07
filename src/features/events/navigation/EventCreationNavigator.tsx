@@ -81,7 +81,7 @@ export function EventCreationNavigator() {
   return (
     <Stack.Navigator
       initialRouteName="EventTemplates"
-      screenOptions={{ headerShown: false }}
+      screenOptions={{ headerShown: false, fullScreenGestureEnabled: false }}
     >
       <Stack.Screen
         name="EventTemplates"
@@ -96,6 +96,7 @@ export function EventCreationNavigator() {
         component={SelectMembersScreen}
       />
       <Stack.Screen
+        options={{ gestureEnabled: true, fullScreenGestureEnabled: false }}
         name="PickTime"
         component={PickTimeScreen}
       />

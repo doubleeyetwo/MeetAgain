@@ -1,0 +1,21 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Icon/Create">
+<rect id="Rectangle 20" x="2" y="2" width="20" height="20" rx="4" stroke-width="2" stroke="url(#paint0_linear_0_4)"/>
+<path id="Line 4" d="M7 12H17" stroke-width="2" stroke-linecap="round" stroke="url(#paint1_linear_0_4)"/>
+<path id="Line 5" d="M12 7L12 17" stroke-width="2" stroke-linecap="round" stroke="url(#paint2_linear_0_4)"/>
+</g>
+<defs>
+<linearGradient id="paint0_linear_0_4" x1="2" y1="12" x2="22" y2="12" gradientUnits="userSpaceOnUse">
+<stop offset="0.0576923" stop-color="#B14CFF"/>
+<stop offset="1" stop-color="#8E00DA"/>
+</linearGradient>
+<linearGradient id="paint1_linear_0_4" x1="7" y1="12.5" x2="17" y2="12.5" gradientUnits="userSpaceOnUse">
+<stop offset="0.0576923" stop-color="#B14CFF"/>
+<stop offset="1" stop-color="#8E00DA"/>
+</linearGradient>
+<linearGradient id="paint2_linear_0_4" x1="11.5" y1="7" x2="11.5" y2="17" gradientUnits="userSpaceOnUse">
+<stop offset="0.0576923" stop-color="#B14CFF"/>
+<stop offset="1" stop-color="#8E00DA"/>
+</linearGradient>
+</defs>
+</svg>

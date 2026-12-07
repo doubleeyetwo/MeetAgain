@@ -2,13 +2,11 @@ import { useEffect, useRef } from 'react';
 import { Animated, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { fontFamily, radius, spacing } from '@/theme';
-import type { Notification, NotificationCategory } from '../mockNotifications';
+import type { Notification, NotificationCategory } from '../notificationHistory';
 
 const categoryStyle = {
   invitation: { icon: 'mail-outline', background: '#9000DC', foreground: '#EAD0FF' },
-  rsvp: { icon: 'checkbox-outline', background: '#9C7136', foreground: '#FFE4B2' },
-  friend: { icon: 'heart-outline', background: '#28644E', foreground: '#80E5B0' },
-  reminder: { icon: 'time-outline', background: '#403294', foreground: '#C4B9FF' },
+  scheduleChange: { icon: 'calendar-outline', background: '#403294', foreground: '#C4B9FF' },
 } satisfies Record<NotificationCategory, {
   icon: keyof typeof Ionicons.glyphMap;
   background: string;
@@ -18,26 +16,38 @@ const categoryStyle = {
 export const notificationText = '#FFFDEE';
 const actionWidth = 72;
 
+function springTo(offset: Animated.Value, open: boolean) {
+  Animated.spring(offset, {
+    toValue: open ? -actionWidth : 0,
+    overshootClamping: true,
+    useNativeDriver: Platform.OS !== 'web',
+  }).start();
+}
+
 type Props = {
   notification: Notification;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onDismiss: () => void;
+  onDismiss: () => Promise<boolean>;
 };
 
 export function NotificationRow({ notification, open, onOpenChange, onDismiss }: Props) {
   const offset = useRef(new Animated.Value(0)).current;
   const width = useRef(0);
   const dismissing = useRef(false);
+  const mounted = useRef(false);
   const category = categoryStyle[notification.category];
 
   useEffect(() => {
-    if (dismissing.current) return;
-    Animated.spring(offset, {
-      toValue: open ? -actionWidth : 0,
-      overshootClamping: true,
-      useNativeDriver: Platform.OS !== 'web',
-    }).start();
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      offset.stopAnimation();
+    };
+  }, [offset]);
+
+  useEffect(() => {
+    if (!dismissing.current) springTo(offset, open);
   }, [offset, open]);
 
   function dismiss() {
@@ -47,9 +57,15 @@ export function NotificationRow({ notification, open, onOpenChange, onDismiss }:
       toValue: -Math.max(width.current, actionWidth),
       duration: 180,
       useNativeDriver: Platform.OS !== 'web',
-    }).start(({ finished }) => {
-      if (finished) onDismiss();
+    }).start(async ({ finished }) => {
+      if (!finished || !mounted.current) {
+        dismissing.current = false;
+        return;
+      }
+      const deleted = await onDismiss();
       dismissing.current = false;
+      // If the snapshot did not unmount the row, return it to its closed position.
+      if (!deleted && mounted.current) springTo(offset, false);
     });
   }
 
@@ -58,11 +74,7 @@ export function NotificationRow({ notification, open, onOpenChange, onDismiss }:
       onOpenChange(nextOpen);
       return;
     }
-    Animated.spring(offset, {
-      toValue: open ? -actionWidth : 0,
-      overshootClamping: true,
-      useNativeDriver: Platform.OS !== 'web',
-    }).start();
+    springTo(offset, open);
   }
 
   const start = open ? -actionWidth : 0;

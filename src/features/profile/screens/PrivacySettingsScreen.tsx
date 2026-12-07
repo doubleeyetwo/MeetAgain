@@ -48,10 +48,6 @@ export function PrivacySettingsScreen({ navigation }: NativeStackScreenProps<Pro
       <ScreenHeader title="Privacy Settings" onBack={() => navigation.goBack()} />
       <View style={styles.content}>
         <View style={styles.row}>
-          <Text style={styles.label}>Free Now Visibility</Text>
-          <Switch accessibilityLabel="Free Now Visibility" value={false} disabled />
-        </View>
-        <View style={styles.row}>
           <Text style={styles.label}>Make Calendar Private</Text>
           <Switch accessibilityLabel="Make Calendar Private" value={false} disabled />
         </View>

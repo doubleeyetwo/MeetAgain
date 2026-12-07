@@ -7,6 +7,7 @@
     "userInterfaceStyle": "automatic",
     "scheme": "meetagain",
     "ios": {
+      "icon": "./assets/app-icon.png",
       "supportsTablet": true,
       "bundleIdentifier": "com.fivestack.meetagain",
       "infoPlist": {

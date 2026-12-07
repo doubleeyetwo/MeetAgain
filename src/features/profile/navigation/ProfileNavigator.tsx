@@ -18,7 +18,7 @@ export function ProfileNavigator() {
   return (
     <Stack.Navigator
       initialRouteName="ProfileHome"
-      screenOptions={{ headerShown: false }}
+      screenOptions={{ headerShown: false, fullScreenGestureEnabled: false }}
     >
       <Stack.Screen name="ProfileHome" component={ProfileScreen} />
       <Stack.Screen name="Friends" component={FriendsScreen} />
