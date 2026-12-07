@@ -29,13 +29,15 @@ export function mergeBusyIntervals(busy: readonly BusyInterval[], rangeStart: nu
   return merged;
 }
 
-// One bar on the month calendar for a friend's calendar. title is null when that friend's
-// calendar is private: the bar is shown as an unlabeled "Busy" block.
-export type CalendarBlock = TimeBlock & { title: string | null };
+// One plan on a friend's calendar, for the month calendar and Day View. title is null when that
+// friend's calendar is private: the block is shown as an unlabeled "Busy" block, and it never has
+// a location or attendees.
+export type CalendarBlock = TimeBlock & { title: string | null; location?: string; attendees?: string[] };
 
-// Builds the blocks a friend's calendar shows within [rangeStart, rangeEnd). Event titles are used
-// only when `details` is non-null, which happens only when that friend turned "Make Calendar
-// Private" off. Otherwise each busy time becomes a block with no title, location, or attendees.
+// Builds the blocks a friend's calendar shows within [rangeStart, rangeEnd). Event titles,
+// locations, and attendees are used only when `details` is non-null, which happens only when that
+// friend turned "Make Calendar Private" off. Otherwise each busy time becomes a block with no title,
+// location, or attendees.
 export function buildCalendarBlocks(
   busy: readonly BusyInterval[],
   details: readonly CalendarEventDetail[] | null,
@@ -44,11 +46,16 @@ export function buildCalendarBlocks(
 ): CalendarBlock[] {
   if (!details) return mergeBusyIntervals(busy, rangeStart, rangeEnd).map((block) => ({ ...block, title: null }));
   return details
-    .map((event) => ({
-      start: Math.max(rangeStart, Date.parse(event.start)),
-      end: Math.min(rangeEnd, Date.parse(event.end)),
-      title: event.title,
-    }))
+    .map((event) => {
+      const block: CalendarBlock = {
+        start: Math.max(rangeStart, Date.parse(event.start)),
+        end: Math.min(rangeEnd, Date.parse(event.end)),
+        title: event.title,
+      };
+      if (event.location) block.location = event.location;
+      if (event.attendees?.length) block.attendees = [...event.attendees];
+      return block;
+    })
     .filter((block) => block.start < block.end)
     .sort((a, b) => a.start - b.start);
 }

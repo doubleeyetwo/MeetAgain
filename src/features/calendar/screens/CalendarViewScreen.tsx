@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useMemo, useState, type PropsWithChildren } from 'react';
 import { collection, onSnapshot, query, Timestamp, where } from 'firebase/firestore';
 import { db } from '@/config/firebase';
 import { PanResponder, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { colors, gradientDirection, gradients, spacing, text } from '@/theme';
@@ -11,10 +12,14 @@ import { getImportedGoogleEvents } from '@/features/calendar/googleCalendar';
 import type { CalendarBlock } from '@/features/calendar/calendarPrivacy';
 import { CalendarOwnerMark, SharedCalendarBar, type SharedCalendarOwner } from '@/features/calendar/components/SharedCalendarBar';
 import { loadSharedCalendar, type SharedCalendar } from '@/features/calendar/groupCalendar';
+import { formatDateKey, formatDayTitle } from '@/features/calendar/dayView';
 import { friendDisplayName } from '@/features/messages/FriendDisplay';
-import { useAcceptedMessageFriends } from '@/features/messages/useAcceptedMessageFriends';
+import { useAcceptedMessageFriends, type MessageFriend } from '@/features/messages/useAcceptedMessageFriends';
 import { LogoMark } from '@/components/Logo';
+import type { CalendarStackParamList } from '@/navigation/types';
 import type { MeetEvent } from '@/types/models';
+
+type Props = NativeStackScreenProps<CalendarStackParamList, 'CalendarHome'>;
 
 const eventLaneHeight = 18;
 const eventLaneGap = 5;
@@ -46,8 +51,6 @@ type GridEvent = {
   // Whose calendar a 'friend' bar comes from.
   owner?: SharedCalendarOwner;
 };
-type SharedOwner = SharedCalendarOwner & { blocks: CalendarBlock[] };
-type ImportedEvent = Awaited<ReturnType<typeof getImportedGoogleEvents>>[number];
 
 function getWeekEventLanes(week: Date[], events: GridEvent[]) {
   const segments = events.flatMap((event) => {
@@ -121,11 +124,8 @@ function getTimedGridDates(startDateTime: string, endDateTimeExclusive: string) 
   return { start, end };
 }
 
-function formatDateInput(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
-
-function getEventColor(id: string): string {
+// Day View imports this too, so a plan has the same color on the month and on its day.
+export function getEventColor(id: string): string {
   let hash = 0;
 
   for (let index = 0; index < id.length; index += 1) {
@@ -150,7 +150,7 @@ function getEventLeadColors(color: string) {
   return [deepColor, `${deepColor}00`] as const;
 }
 
-function toGridEvent(event: ImportedEvent): GridEvent {
+function toGridEvent(event: ImportedGoogleEvent): GridEvent {
   const dates = 'startDate' in event
     ? getAllDayGridDates(event.startDate, event.endDateExclusive)
     : getTimedGridDates(event.startDateTime, event.endDateTimeExclusive);
@@ -158,7 +158,7 @@ function toGridEvent(event: ImportedEvent): GridEvent {
 }
 
 // A private friend's block has no title, so it reads "Busy": the time shows, the event name does not.
-function toFriendGridEvent(owner: SharedOwner, block: CalendarBlock, index: number): GridEvent {
+function toFriendGridEvent(owner: CalendarOwner, block: CalendarBlock, index: number): GridEvent {
   const dates = getTimedGridDates(new Date(block.start).toISOString(), new Date(block.end).toISOString());
   const { blocks: _blocks, ...ownerDetails } = owner;
   return {
@@ -171,36 +171,88 @@ function toFriendGridEvent(owner: SharedOwner, block: CalendarBlock, index: numb
   };
 }
 
-function toMeetAgainGridEvent(event: MeetEvent): GridEvent {
+function toMeetAgainGridEvent(event: CalendarMeetEvent): GridEvent {
   const id = `meetagain:${event.id}`;
 
-  const startDateTime = event.startAt.toDate().toISOString();
-  const endDateTime = event.endAt.toDate().toISOString();
-  const dates = getTimedGridDates(startDateTime, endDateTime);
+  const dates = getTimedGridDates(event.start.toISOString(), event.end.toISOString());
   return { id, title: event.title, ...dates, color: getEventColor(event.id), source: 'meetagain' };
 }
 
-export function CalendarViewScreen() {
+export type ImportedGoogleEvent = Awaited<ReturnType<typeof getImportedGoogleEvents>>[number];
+
+// A MeetAgain event the signed-in user is part of and has not declined.
+export type CalendarMeetEvent = {
+  id: string;
+  title: string;
+  start: Date;
+  end: Date;
+  locationName?: string;
+  participantIds: string[];
+};
+
+// A friend who shares their calendar with you, and what you may see of it.
+export type CalendarOwner = SharedCalendarOwner & { blocks: CalendarBlock[] };
+
+export type CalendarData = {
+  uid: string | null;
+  // null until the first read finishes.
+  googleEvents: ImportedGoogleEvent[] | null;
+  googleFailed: boolean;
+  meetAgainEvents: CalendarMeetEvent[] | null;
+  meetAgainFailed: boolean;
+  // Sorted by name. Friends who do not share their calendar are left out.
+  sharedOwners: CalendarOwner[];
+  sharedLoading: boolean;
+  friends: MessageFriend[];
+};
+
+const CalendarDataContext = createContext<CalendarData | null>(null);
+
+function locationName(location: unknown): string | undefined {
+  if (typeof location === 'string') return location.trim() || undefined;
+  if (location && typeof location === 'object' && typeof (location as { name?: unknown }).name === 'string') {
+    return (location as { name: string }).name.trim() || undefined;
+  }
+  return undefined;
+}
+
+function toCalendarMeetEvent(id: string, data: Omit<MeetEvent, 'id'>, uid: string): CalendarMeetEvent | null {
+  if (!(data.startAt instanceof Timestamp) || !(data.endAt instanceof Timestamp)) return null;
+  if (data.endAt.toMillis() <= data.startAt.toMillis()) return null;
+  if (data.status === 'cancelled' || data.rsvps?.[uid] === 'no') return null;
+  return {
+    id,
+    title: typeof data.title === 'string' ? data.title : '',
+    start: data.startAt.toDate(),
+    end: data.endAt.toDate(),
+    locationName: locationName(data.location),
+    participantIds: Array.isArray(data.participantIds)
+      ? data.participantIds.filter((participant): participant is string => typeof participant === 'string')
+      : [],
+  };
+}
+
+// Loads everything the Calendar tab shows, once for the month calendar and Day View together, so a
+// plan seen on the month opens with the same details on its day. The tab's navigator wraps both
+// screens in this provider. Reads refresh each time the Calendar tab gains focus; moving between
+// the month and a day does not reload.
+export function CalendarDataProvider({ children }: PropsWithChildren) {
   const { user } = useAuth();
-  const uid = user?.uid;
+  const uid = user?.uid ?? null;
   const { friends, loading: friendsLoading } = useAcceptedMessageFriends();
   // Reload shared calendars only when the friend list itself changes, not when profiles load.
   const friendKey = friends.map((friend) => friend.uid).sort().join(',');
   const [shared, setShared] = useState<{ uid: string; friendKey: string; calendars: SharedCalendar[] } | null>(null);
-  const [selectedFriends, setSelectedFriends] = useState<ReadonlySet<string>>(() => new Set());
-  const [imported, setImported] = useState<{ uid: string; events: GridEvent[]; failed: boolean } | null>(null);
-  const [meetAgain, setMeetAgain] = useState<{
-    uid: string;
-    events: GridEvent[];
-    failed: boolean;
-  } | null>(null);
+  const [imported, setImported] = useState<{ uid: string; events: ImportedGoogleEvent[]; failed: boolean } | null>(null);
+  const [meetAgain, setMeetAgain] = useState<{ uid: string; events: CalendarMeetEvent[]; failed: boolean } | null>(null);
+
   useFocusEffect(useCallback(() => {
     if (!uid) return;
     let active = true;
 
     // Refresh after returning from Settings. Ignore reads that finish after blur or sign-out.
     void getImportedGoogleEvents(uid).then((events) => {
-      if (active) setImported({ uid, events: events.map(toGridEvent), failed: false });
+      if (active) setImported({ uid, events, failed: false });
     }).catch(() => {
       if (active) setImported({ uid, events: [], failed: true });
     });
@@ -216,35 +268,17 @@ export function CalendarViewScreen() {
       where('participantIds', 'array-contains', uid),
     );
 
-    const unsubscribe = onSnapshot(
+    return onSnapshot(
       eventsQuery,
       (snapshot) => {
         const events = snapshot.docs.flatMap((eventDoc) => {
-          const data = eventDoc.data() as Omit<MeetEvent, 'id'>;
-          if (!(data.startAt instanceof Timestamp) || !(data.endAt instanceof Timestamp)) {
-            return [];
-          }
-
-          const startMs = data.startAt.toMillis();
-          const endMs = data.endAt.toMillis();
-
-          if (endMs < startMs || endMs === startMs) {
-            return [];
-          }
-
-          if (data.status === 'cancelled' || data.rsvps?.[uid] === 'no') {
-            return [];
-          }
-
-          return [toMeetAgainGridEvent({ ...data, id: eventDoc.id })];
+          const event = toCalendarMeetEvent(eventDoc.id, eventDoc.data() as Omit<MeetEvent, 'id'>, uid);
+          return event ? [event] : [];
         });
-
         setMeetAgain({ uid, events, failed: false });
       },
       () => setMeetAgain({ uid, events: [], failed: true }),
     );
-
-    return unsubscribe;
   }, [uid]));
 
   useFocusEffect(useCallback(() => {
@@ -259,7 +293,7 @@ export function CalendarViewScreen() {
   }, [uid, friendKey, friendsLoading]));
 
   const currentShared = shared && shared.uid === uid && shared.friendKey === friendKey ? shared : null;
-  const sharedOwners = useMemo<SharedOwner[]>(() => {
+  const sharedOwners = useMemo<CalendarOwner[]>(() => {
     const friendsByUid = new Map(friends.map((friend) => [friend.uid, friend]));
     return (currentShared?.calendars ?? []).flatMap((calendar) => {
       const friend = friendsByUid.get(calendar.uid);
@@ -274,6 +308,35 @@ export function CalendarViewScreen() {
       }];
     }).sort((a, b) => a.name.localeCompare(b.name));
   }, [currentShared, friends]);
+
+  const currentImport = imported?.uid === uid ? imported : null;
+  const currentMeetAgain = meetAgain?.uid === uid ? meetAgain : null;
+  const value = useMemo<CalendarData>(() => ({
+    uid,
+    googleEvents: currentImport?.events ?? null,
+    googleFailed: !!currentImport?.failed,
+    meetAgainEvents: currentMeetAgain?.events ?? null,
+    meetAgainFailed: !!currentMeetAgain?.failed,
+    sharedOwners,
+    sharedLoading: friendsLoading || !currentShared,
+    friends,
+  }), [uid, currentImport, currentMeetAgain, sharedOwners, friendsLoading, currentShared, friends]);
+
+  return <CalendarDataContext.Provider value={value}>{children}</CalendarDataContext.Provider>;
+}
+
+export function useCalendarData(): CalendarData {
+  const data = useContext(CalendarDataContext);
+  if (!data) throw new Error('useCalendarData must be used inside CalendarDataProvider.');
+  return data;
+}
+
+export function CalendarViewScreen({ navigation }: Props) {
+  // Loaded by CalendarDataProvider, which Day View shares.
+  const { googleEvents: importedEvents, googleFailed, meetAgainEvents: meetEvents, sharedOwners, sharedLoading } = useCalendarData();
+  // The month and selected friends live here. Day View opens on top of this screen without
+  // unmounting it, so both are unchanged when the user comes back.
+  const [selectedFriends, setSelectedFriends] = useState<ReadonlySet<string>>(() => new Set());
   const friendEvents = useMemo(() => sharedOwners
     .filter((owner) => selectedFriends.has(owner.uid))
     .flatMap((owner) => owner.blocks.map((block, index) => toFriendGridEvent(owner, block, index))), [sharedOwners, selectedFriends]);
@@ -286,10 +349,8 @@ export function CalendarViewScreen() {
     });
   }, []);
 
-  const currentImport = imported?.uid === uid ? imported : null;
-  const currentMeetAgain = meetAgain?.uid === uid ? meetAgain : null;
-  const googleEvents = currentImport?.events ?? [];
-  const meetAgainEvents = currentMeetAgain?.events ?? [];
+  const googleEvents = useMemo(() => (importedEvents ?? []).map(toGridEvent), [importedEvents]);
+  const meetAgainEvents = useMemo(() => (meetEvents ?? []).map(toMeetAgainGridEvent), [meetEvents]);
 
   const events: GridEvent[] = [
     ...googleEvents,
@@ -302,7 +363,7 @@ export function CalendarViewScreen() {
   const compact = width <= 480;
   const metrics = compact ? compactCalendar : regularCalendar;
   const [gridHeight, setGridHeight] = useState(0);
-  const today = formatDateInput(new Date());
+  const today = formatDateKey(new Date());
   const [visibleMonth, setVisibleMonth] = useState(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), 1);
@@ -341,13 +402,18 @@ export function CalendarViewScreen() {
     ? Math.max(0, (eventHeight - visibleLaneCount * metrics.laneHeight * fontScale) / visibleLaneCount)
     : metrics.laneGap;
   const visibleEventLanes = Array.from({ length: visibleLaneCount }, (_, lane) => lane);
+  // Day View shows your calendar plus the friends selected above who still share theirs.
+  const openDay = (date: Date) => navigation.navigate('DayView', {
+    date: formatDateKey(date),
+    memberIds: sharedOwners.filter((owner) => selectedFriends.has(owner.uid)).map((owner) => owner.uid),
+  });
   return (
     <View style={[styles.container, compact && styles.compactContainer, { paddingTop: top + spacing.lg }]}>
       <SharedCalendarBar
         owners={sharedOwners}
         selected={selectedFriends}
         onToggle={toggleFriend}
-        loading={friendsLoading || !currentShared}
+        loading={sharedLoading}
         compact={compact}
       />
       <View style={styles.swipeArea} {...swipeResponder.panHandlers}>
@@ -383,7 +449,7 @@ export function CalendarViewScreen() {
             </View>
           ))}
         </View>
-        {currentImport?.failed && (
+        {googleFailed && (
           <Text accessibilityRole="alert" style={styles.overflowText}>Couldn’t load Google Calendar events.</Text>
         )}
         <View style={styles.calendarGrid} onLayout={({ nativeEvent }) => setGridHeight(nativeEvent.layout.height)}>
@@ -392,10 +458,10 @@ export function CalendarViewScreen() {
             const hiddenCounts = countHiddenEvents(week, segments, visibleLaneCount);
 
             return (
-              <View key={formatDateInput(week[0])} style={[styles.calendarWeek, { paddingBottom: metrics.verticalInset }]}>
+              <View key={formatDateKey(week[0])} style={[styles.calendarWeek, { paddingBottom: metrics.verticalInset }]}>
                 <View style={{ flexDirection: 'row' }}>
                   {week.map((date) => {
-                    const dateKey = formatDateInput(date);
+                    const dateKey = formatDateKey(date);
                     const isToday = dateKey === today;
                     const isInVisibleMonth = date.getMonth() === visibleMonth.getMonth();
 
@@ -477,13 +543,25 @@ export function CalendarViewScreen() {
                   marginTop: compact && visibleLaneCount > 0 ? laneGap : 0,
                 }]}>
                   {hiddenCounts.map((count, column) => (
-                    <View key={formatDateInput(week[column])} style={styles.overflowCell}>
+                    <View key={formatDateKey(week[column])} style={styles.overflowCell}>
                       {count > 0 && (
                         <Text numberOfLines={1} style={[styles.overflowText, compact && styles.compactOverflowText]}>
                           +{count} more
                         </Text>
                       )}
                     </View>
+                  ))}
+                </View>
+                {/* Drawn last so a tap anywhere in a day's column, bars and "+N more" included, opens that day. */}
+                <View style={styles.dayPressLayer}>
+                  {week.map((date) => (
+                    <Pressable
+                      key={formatDateKey(date)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Open ${formatDayTitle(date)}`}
+                      onPress={() => openDay(date)}
+                      style={({ pressed }) => [styles.dayPressTarget, pressed && styles.dayPressTargetPressed]}
+                    />
                   ))}
                 </View>
               </View>
@@ -507,6 +585,9 @@ const styles = StyleSheet.create({
   eventBarSlot: { position: 'absolute' },
   eventBar: { flexDirection: 'row', alignItems: 'center', gap: 3, borderRadius: dayCellRadius, paddingHorizontal: spacing.xs, overflow: 'hidden' },
   dayCell: { flex: 1, borderRadius: dayCellRadius, overflow: 'hidden' },
+  dayPressLayer: { ...StyleSheet.absoluteFill, flexDirection: 'row' },
+  dayPressTarget: { flex: 1, borderRadius: dayCellRadius },
+  dayPressTargetPressed: { backgroundColor: 'rgba(244, 241, 247, 0.08)' },
   todayHighlight: { ...StyleSheet.absoluteFill },
   dayNumber: { color: colors.white, textAlign: 'center', lineHeight: dayLineHeight, includeFontPadding: false },
   compactDayNumber: { fontSize: 11, lineHeight: compactCalendar.dayHeight },

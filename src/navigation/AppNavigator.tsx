@@ -14,7 +14,7 @@ import { TabBarIcon } from './TabBarIcon';
 import { HomePager } from '@/features/home/screens/HomePager';
 import { MessagesNavigator } from '@/features/messages/navigation/MessagesNavigator';
 import { EventCreationNavigator } from '@/features/events/navigation/EventCreationNavigator';
-import { CalendarViewScreen } from '@/features/calendar/screens/CalendarViewScreen';
+import { CalendarNavigator } from '@/features/calendar/navigation/CalendarNavigator';
 import { ProfileNavigator } from '@/features/profile/navigation/ProfileNavigator';
 import { UpcomingEventScreen } from '@/features/events/screens/UpcomingEventScreen';
 import { EditEventDetailsScreen } from '@/features/events/screens/CreateEventScreen';
@@ -206,7 +206,7 @@ function MainTabs() {
 
       <Tabs.Screen
         name="Calendar"
-        component={CalendarViewScreen}
+        component={CalendarNavigator}
       />
 
       <Tabs.Screen
