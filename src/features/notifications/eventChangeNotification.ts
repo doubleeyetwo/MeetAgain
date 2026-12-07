@@ -301,6 +301,32 @@ export function extractNotificationRoute(data: unknown): NotificationRoute | nul
   return null;
 }
 
+export function shouldSuppressForegroundNotification(
+  notificationData: unknown,
+  currentRoute?: { name?: string; params?: unknown } | null,
+): boolean {
+  if (!currentRoute || currentRoute.name !== 'Conversation') {
+    return false;
+  }
+  const route = extractNotificationRoute(notificationData);
+  if (!route) {
+    return false;
+  }
+  const params = currentRoute.params as
+    | { kind?: unknown; directConversationId?: unknown; groupId?: unknown }
+    | undefined;
+  if (route.kind === 'direct_message') {
+    return (
+      params?.kind === 'friend' &&
+      params.directConversationId === route.directConversationId
+    );
+  }
+  if (route.kind === 'group_message') {
+    return params?.kind === 'group' && params.groupId === route.groupId;
+  }
+  return false;
+}
+
 export function buildExpoPushMessages(params: {
   recipients: string[];
   settingsByUid: Record<

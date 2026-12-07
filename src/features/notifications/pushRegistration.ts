@@ -6,6 +6,9 @@ import { doc, getDoc, runTransaction, serverTimestamp } from 'firebase/firestore
 import { auth, db } from '@/config/firebase';
 import { collections } from '@/data/firestorePaths';
 import {
+  shouldSuppressForegroundNotification,
+} from './eventChangeNotification';
+import {
   buildNotificationTogglePayload,
   buildRemindersTogglePayload,
   isValidExpoPushToken,
@@ -18,17 +21,25 @@ let handlerConfigured = false;
 /**
  * Configures foreground notification presentation on native platforms.
  */
-export function configureNotificationHandler(): void {
+export function configureNotificationHandler(
+  getCurrentRoute?: () => { name?: string; params?: unknown } | undefined,
+): void {
   if (handlerConfigured || Platform.OS === 'web') return;
   handlerConfigured = true;
   try {
     Notifications.setNotificationHandler({
-      handleNotification: async () => ({
-        shouldShowBanner: true,
-        shouldShowList: true,
-        shouldPlaySound: true,
-        shouldSetBadge: false,
-      }),
+      handleNotification: async (notification) => {
+        const suppress = shouldSuppressForegroundNotification(
+          notification.request.content.data,
+          getCurrentRoute?.(),
+        );
+        return {
+          shouldShowBanner: !suppress,
+          shouldShowList: !suppress,
+          shouldPlaySound: !suppress,
+          shouldSetBadge: false,
+        };
+      },
     });
   } catch {
     // Ignore when notification handler setup is unsupported in the current runtime.

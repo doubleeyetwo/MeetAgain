@@ -6,6 +6,7 @@
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "scheme": "meetagain",
+    "icon": "./assets/app-icon.png",
     "ios": {
       "icon": "./assets/app-icon.png",
       "supportsTablet": true,
@@ -16,7 +17,8 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#ffffff"
+        "foregroundImage": "./assets/app-icon.png",
+        "backgroundColor": "#1C0933"
       },
       "package": "com.meetagain.app"
     },
@@ -27,7 +29,8 @@
       [
         "expo-notifications",
         {
-          "icon": "./assets/notification-icon.png"
+          "icon": "./assets/notification-icon.png",
+          "color": "#7C3AED"
         }
       ],
       "expo-status-bar",

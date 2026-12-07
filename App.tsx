@@ -137,7 +137,9 @@ function RootNavigator({ navReady }: { navReady: boolean }) {
   return user ? <AppNavigator /> : <AuthNavigator />;
 }
 
-configureNotificationHandler();
+configureNotificationHandler(() =>
+  navigationRef.isReady() ? navigationRef.getCurrentRoute() : undefined,
+);
 
 // Load the app font before mounting navigation and provide auth state to every screen.
 export default function App() {

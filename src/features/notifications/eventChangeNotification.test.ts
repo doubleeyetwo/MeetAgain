@@ -15,6 +15,7 @@ import {
   formatGroupMessageNotification,
   formatNewEventNotification,
   sendExpoPushMessages,
+  shouldSuppressForegroundNotification,
 } from './eventChangeNotification.ts';
 
 test('detectChangedScheduleFields identifies date, time, location, and no-op edits', () => {
@@ -336,4 +337,59 @@ test('extractNotificationRoute parses event, DM, group, and invalid payloads', (
   );
   assert.equal(extractNotificationRoute({ type: 'direct_message', memberIds: [] }), null);
   assert.equal(extractNotificationRoute(null), null);
+});
+
+test('shouldSuppressForegroundNotification suppresses only active conversation messages', () => {
+  const dmData = {
+    type: 'direct_message',
+    directConversationId: 'u1_u2',
+    title: 'Bob',
+    memberIds: ['u1', 'u2'],
+  };
+  const groupData = {
+    type: 'group_message',
+    groupId: 'grp_1',
+    title: 'Weekend Crew',
+    memberIds: ['u1', 'u2', 'u3'],
+  };
+  const activeDmRoute = {
+    name: 'Conversation',
+    params: { kind: 'friend', directConversationId: 'u1_u2', title: 'Bob', memberIds: ['u1', 'u2'] },
+  };
+  const activeGroupRoute = {
+    name: 'Conversation',
+    params: { kind: 'group', groupId: 'grp_1', title: 'Weekend Crew', memberIds: ['u1', 'u2', 'u3'] },
+  };
+
+  assert.equal(shouldSuppressForegroundNotification(dmData, activeDmRoute), true);
+  assert.equal(shouldSuppressForegroundNotification(groupData, activeGroupRoute), true);
+
+  assert.equal(shouldSuppressForegroundNotification(dmData, activeGroupRoute), false);
+  assert.equal(shouldSuppressForegroundNotification(groupData, activeDmRoute), false);
+  assert.equal(
+    shouldSuppressForegroundNotification(
+      { ...dmData, directConversationId: 'u1_u3' },
+      activeDmRoute,
+    ),
+    false,
+  );
+  assert.equal(
+    shouldSuppressForegroundNotification(
+      { ...groupData, groupId: 'grp_2' },
+      activeGroupRoute,
+    ),
+    false,
+  );
+
+  assert.equal(shouldSuppressForegroundNotification(dmData, { name: 'Messages' }), false);
+  assert.equal(shouldSuppressForegroundNotification(dmData, undefined), false);
+
+  assert.equal(
+    shouldSuppressForegroundNotification({ type: 'event', eventId: 'evt_1' }, activeDmRoute),
+    false,
+  );
+  assert.equal(
+    shouldSuppressForegroundNotification({ type: 'friend_request' }, activeDmRoute),
+    false,
+  );
 });
