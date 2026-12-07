@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Image,
   Pressable,
   StyleSheet,
   Text,
@@ -314,13 +315,21 @@ export function SelectMembersScreen({
         ]}
       >
         {item.type === 'group' ? (
-          <View style={styles.groupAvatar}>
-            <Ionicons
-              name="people"
-              size={26}
-              color={colors.white}
+          item.value.photoDataUrl ? (
+            <Image
+              source={{ uri: item.value.photoDataUrl }}
+              style={styles.groupAvatarImage}
+              resizeMode="cover"
             />
-          </View>
+          ) : (
+            <View style={styles.groupAvatar}>
+              <Ionicons
+                name="people"
+                size={26}
+                color={colors.white}
+              />
+            </View>
+          )
         ) : (
           <FriendAvatar
             friend={item.value}
@@ -555,6 +564,13 @@ topRow: {
     backgroundColor: colors.cardLighter,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+
+  groupAvatarImage: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    backgroundColor: colors.cardLighter,
   },
 
   personName: {
