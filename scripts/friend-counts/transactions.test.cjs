@@ -41,6 +41,8 @@ function fixture(status = 'pending', counts = [2, 4]) {
     if (name === 'firebase/auth') return { deleteUser: async () => {}, getIdTokenResult: async () => ({ claims: {} }) };
     if (name === '@/config/firebase') return { db: {}, auth: { currentUser: null } };
     if (name === '@/features/calendar/googleCalendar') return { disconnectGoogleCalendar: async () => {} };
+    if (name === '@/features/messages/groups') return { leaveGroup: async () => {} };
+    if (name === '@/features/notifications/eventReminderScheduler') return { cancelAllEventReminders: async () => {} };
     if (name === '@/features/notifications/notificationDispatcher') return {
       notifyFriendRequest: async (sender, recipient) => requestPushes.push({ sender, recipient, status: store.get('friendships/alice_bob')?.status }),
     };

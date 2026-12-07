@@ -1,7 +1,9 @@
 import { deleteUser, getIdTokenResult, User } from 'firebase/auth';
-import { collection, doc, getDocFromServer, getDocsFromServer, query, runTransaction, Transaction, where, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDocFromServer, getDocsFromServer, limit, query, runTransaction, Transaction, where, writeBatch } from 'firebase/firestore';
 import { auth, db } from '@/config/firebase';
 import { disconnectGoogleCalendar } from '@/features/calendar/googleCalendar';
+import { leaveGroup } from '@/features/messages/groups';
+import { cancelAllEventReminders } from '@/features/notifications/eventReminderScheduler';
 
 const RECENT_SIGN_IN_MS = 4 * 60 * 1000;
 const SIGN_IN_AGAIN = 'For security, log out and sign in again, then retry deleting your account.';
@@ -60,10 +62,39 @@ async function deleteAuthUser(user: User) {
   }
 }
 
+async function leaveJoinedGroups(uid: string): Promise<void> {
+  const joined = await getDocsFromServer(
+    query(collection(db, 'groups'), where('memberIds', 'array-contains', uid)),
+  );
+  // Preserve creator-owned groups and shared events so other members keep their history.
+  for (const groupDoc of joined.docs) {
+    const group = groupDoc.data();
+    if (group.createdBy !== uid && !group.deleting) {
+      await leaveGroup(groupDoc.id, uid);
+    }
+  }
+}
+
+async function deleteRecipientNotifications(uid: string): Promise<void> {
+  const notificationsQuery = query(
+    collection(db, 'notifications'),
+    where('recipientId', '==', uid),
+    limit(400),
+  );
+  while (true) {
+    const snapshot = await getDocsFromServer(notificationsQuery);
+    if (snapshot.empty) break;
+    const batch = writeBatch(db);
+    snapshot.docs.forEach((item) => batch.delete(item.ref));
+    await batch.commit();
+  }
+}
+
 export async function deleteAccount(user: User): Promise<void> {
   // Firebase Auth requires a recent sign-in for deletion. Check before any data is removed.
   await requireRecentSignIn(user);
   const uid = user.uid;
+  await cancelAllEventReminders().catch(() => {});
   await disconnectGoogleCalendar(uid);
   const userRef = doc(db, 'users', uid);
   const profile = await getDocFromServer(userRef);
@@ -93,6 +124,8 @@ export async function deleteAccount(user: User): Promise<void> {
   }
 
   // Future Auth/deletion dependency cleanup belongs here, before the final profile/Auth removal.
+  await leaveJoinedGroups(uid);
+  await deleteRecipientNotifications(uid);
   // Stop before the final profile removal if the cleanup took too long.
   await requireRecentSignIn(user);
   const batch = writeBatch(db);
@@ -100,6 +133,7 @@ export async function deleteAccount(user: User): Promise<void> {
   batch.delete(doc(db, 'friendCounts', uid));
   // A MeetNow status outlives nothing; remove it with the rest of the account.
   batch.delete(doc(db, 'freeNow', uid));
+  batch.delete(doc(db, 'notificationSettings', uid));
   batch.delete(userRef);
   await batch.commit();
   await deleteAuthUser(user);
