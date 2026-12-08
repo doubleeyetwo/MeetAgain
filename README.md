@@ -1,81 +1,148 @@
 # MeetAgain
 
-Expo + React Native + TypeScript foundation for coordinating events with friends.
+MeetAgain is a social event-planning mobile app built with **Expo**, **React Native**, **TypeScript**, and **Firebase (Spark plan)**. It helps friends coordinate hangouts without back-and-forth scheduling chaos by combining shared calendar availability, nearby venue picks, group chats, polls, push notifications, and event memories.
 
-## Structure
+---
 
-- `src/config`: Firebase initialization and environment-backed configuration.
-- `src/features`: feature-owned screens and future hooks/services (`auth`, `events`, `friends`, `home`, `notifications`, `profile`).
-- `src/navigation`: auth stack, bottom tabs, and app stack.
-- `src/types`: shared Firestore/domain models.
-- `src/data`: collection names and future repositories.
-- `src/themes`: this is where our design tokens are standardized and used across the whole app.
-- `firestore.rules`: authenticated profile, username directory, and friendship access rules.
+## Features
 
-## Friends and Firestore rules
+- **Smart Event Planning & Availability Heatmap**
+  - Start from quick templates (*Dinner*, *Movie Night*, *Hiking*, *Beach Day*, *Game Night*, *Study Session*, *Shopping*, *Campfire*) or create custom events.
+  - Pick individual friends or existing group chats (with group avatars).
+  - View a 3-month color-coded availability calendar heatmap built from participants' Google Calendar snapshots, plus drag-to-pick time ranges, custom reminder offsets, and shared item/task checklists.
+  - Edit event details, dates/times, locations, reminders, and planning checklists on upcoming events.
+- **Nearby Location Suggestions (Google Places API New)**
+  - Recommends high-rated nearby places tailored to the chosen template or category, with a 7-day on-device cache (`AsyncStorage`) and built-in manual address entry fallback.
+- **Home Feed & MeetNow**
+  - Swipeable pager between **Home**, **Calendar**, and **Notifications**.
+  - **MeetNow** live availability toggle (up to 5 hours) showing which friends are free right now.
+  - Upcoming event cards with attendee counts, quick RSVP thumbs, and tap-through details.
+- **Direct Messages, Group Chats & Polls**
+  - Real-time 1-on-1 DMs and group chats with photo attachments, inline event cards, and timed group polls with live vote counts.
+  - Group overview pages showing member management, group settings/photos, and group-specific upcoming event cards.
+- **Google Calendar Integration**
+  - Free client-side Google Calendar import with per-user privacy controls (`busy-only` vs. `details`), manual refresh, and automatic refresh on app open/resume (no Firebase Blaze plan or custom backend required).
+- **Notifications & Reminders**
+  - Direct Expo Push notifications for direct messages, group messages, friend requests, event invites, schedule/location updates, cancellations, and checklist assignments.
+  - In-app notification history with swipe-to-dismiss and notification deep-linking, automatic foreground banner suppression while actively viewing that chat, and on-device scheduled event reminders.
+- **Friends, Profiles & Past Memories**
+  - Exact-username friend search, pending/accepted friend request management, and server-verified friend counts.
+  - Profile and friend profile views featuring past-event photo memory tiles, plus minimal-damage account deletion that clears personal data while preserving shared group/event history for other participants.
 
-Profile friend totals and the required backend deployment/backfill are documented
-in [Friend counts](docs/friend-counts.md).
+---
 
-The Profile tab opens Friends. Search uses an exact username and reads the
-public `usernames/{username}` document, which contains only a UID and display
-name. Private `users/{uid}` profiles remain owner-only. A request, decline, or
-accepted friendship uses one `friendships/{smallerUid}_{largerUid}` document;
-only its participants can list it, and only the recipient can answer a pending
-request. The original sender can retry after a decline.
+## Tech Stack
 
-Existing accounts gain a public display name on their username record when
-they next sign in with the updated app. Until then, friend search and lists
-show their username as a fallback. The updated Firestore rules must be
-published before the new friend actions can work in the live app.
+- **App Framework:** Expo (`~58.1`), React Native (`0.88`), React (`19.3`), TypeScript (`~6.0`)
+- **Navigation:** React Navigation v7 (`@react-navigation/native`, `@react-navigation/native-stack`, `@react-navigation/bottom-tabs`)
+- **Backend & Auth:** Firebase Authentication & Cloud Firestore (Spark plan) via `firebase` (`^12.19`)
+- **Device & Platform APIs:** `expo-notifications`, `expo-location`, `expo-image-picker`, `expo-image-manipulator`, `expo-auth-session`, `@react-native-async-storage/async-storage`
+- **External APIs:** Google Calendar REST API, Google Places API (New), Expo Push API
 
-Google sign-in uses `src/features/auth/googleAuth.ts`. The free Google Calendar
-import saves a busy/free snapshot, refreshes it manually, and automatically
-refreshes on app open or resume when a valid cached token and saved snapshot
-exist. It needs no Blaze plan or backend. See [Google Calendar setup](docs/google-calendar.md). Local
-calendar access remains a stretch goal.
+---
 
-## Google sign-in setup
+## Project Structure
 
-Enable Google as a sign-in provider in Firebase Authentication. Create OAuth
-clients for web, iOS, and Android, then put their public client IDs in the
-matching `EXPO_PUBLIC_GOOGLE_*_CLIENT_ID` fields in `.env` (see `.env.example`).
-The iOS client must match `com.fivestack.meetagain`; the Android client must
-match `com.meetagain.app` and the signing certificate fingerprint used for the
-build. Configure the web client's authorized origin for the URL where the app
-runs. Keep client secrets out of `.env` and the app bundle.
+```text
+MeetAgain/
+├── App.tsx                  # Root providers, deep linking, notification handler & foreground suppression
+├── app.json                 # Expo config (iOS bundle ID com.fivestack.meetagain, Android com.meetagain.app)
+├── eas.json                 # EAS build/submit profiles
+├── firestore.rules          # Cloud Firestore security rules across all collections
+├── assets/                  # App icon and notification icon assets
+├── docs/
+│   ├── code-walkthrough.md  # Architecture and feature walkthrough notes
+│   └── friend-counts.md     # Friend count transaction and backfill documentation
+├── scripts/                 # Node test harnesses (friend-counts, messages/polls, home, events, calendar)
+├── tests/                   # Firestore security rules test suites
+└── src/
+    ├── components/          # Shared UI components (tab bar, buttons, headers, photo grids, dropdowns)
+    ├── config/              # Firebase initialization and environment helpers
+    ├── data/                # Shared Firestore collection names
+    ├── features/
+    │   ├── auth/            # Sign-in, sign-up, Google OAuth, profile setup, photo compression
+    │   ├── calendar/        # Google Calendar import, snapshots, and privacy settings
+    │   ├── events/          # Event creation flow, heatmap calendar, Places picks, RSVP & detail editing
+    │   ├── friends/         # Username search, requests, friendships, and friend counts
+    │   ├── home/            # Home screen, MeetNow bar, upcoming event cards, swipeable pager
+    │   ├── messages/        # Group chats, DMs, polls, photo messages, group overview/settings
+    │   ├── notifications/   # Expo Push dispatch, notification history, deep linking, local reminders
+    │   └── profile/         # Profile & settings screens, past events, minimal-damage account deletion
+    ├── navigation/          # AuthNavigator, MainTabs, AppNavigator, and route parameter types
+    ├── theme/               # Colors, gradients, spacing, radii, typography, and fonts
+    ├── types/               # Shared Firestore/domain models
+    └── utils/               # Shared formatting and date utilities
+```
 
-Google sign-in on iOS and Android requires a development or production build
-(`npm run ios:native` or `npm run android:native`); it is disabled in Expo Go.
-Email/password sign-in remains available in Expo Go. The Google button is also
-disabled on a platform until its client ID is configured. A new Google user
-must complete the same profile setup as an email/password user before entering
-the app. OAuth configuration and sign-in still need to be checked with real
-credentials on each target platform.
+---
 
-FILE SETUP
-### Check that Node.js and npm are installed
-node --version
-npm --version
+## Getting Started
 
-### Install all project dependencies after cloning the repo
+### 1. Prerequisites
+
+- **Node.js** & **npm** (`node --version`, `npm --version`)
+- A **Firebase** project (Spark plan) with Authentication (Email/Password and optionally Google) and Cloud Firestore enabled
+- **Expo Go** (for quick UI testing) or an **EAS development / TestFlight build** (required for Google Sign-In and native push notifications)
+
+### 2. Clone and Install Dependencies
+
+```bash
+git clone <your-repo-url>
+cd MeetAgain
 npm install
+```
 
-### Start the Expo development server
-npx expo start
+### 3. Configure Environment Variables
 
-# Step by Step Setup
-1. Make sure you have npm on pc and Expo Go on your phone
-2. Open project from GitHub onto IDE
-3. Check if npm is installed with *npm --version*
-4. Run *npm install --cache .npm-cache*
-5. Use the .env.example to create your own .env file (DO NOT PUSH THIS TO THE REPO the .gitignore should already do that for you)
-6. To find you API keys go to Settings --> General and scroll down and itll have a block of code for you to copy from and fill in the keys accordingly (anything in the .env.example not listed on firebase is likely not needed so just leave it blank)
-7. For Expo Go, make an account and on the computer at expo.dev set a "password" in the user settings, this password will be used in console to connect the code to the Expo Go app
-8. For Google sign-in, use the platform-specific OAuth setup above.
-9. Type *npm install firebase* into your console
-10. Type *npm expo-doctor* and all checks should pass if youve done everything correctly
-11. Type *npx expo login*
-12. That "password" from earlier is used here along with your Expo Go user name
-13. Type *npx expo start* and scan the QR code and you're done!
-14. Type *npx expo install @react-native-async-storage/async-storage* for async storage so settings persist through different sessions
+Copy [`.env.example`](.env.example) to `.env` (never commit `.env` — it is ignored by `.gitignore`):
+
+```bash
+cp .env.example .env
+```
+
+Fill in the keys in `.env`:
+
+- **Firebase Web App Config** *(Firebase Console → Project Settings → General → Your apps)*:
+  - `EXPO_PUBLIC_FIREBASE_API_KEY`
+  - `EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN`
+  - `EXPO_PUBLIC_FIREBASE_PROJECT_ID`
+  - `EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET`
+  - `EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID`
+  - `EXPO_PUBLIC_FIREBASE_APP_ID`
+- **Google OAuth Client IDs** *(public client IDs only — keep client secrets out of `.env`)*:
+  - `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`
+  - `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` (matches bundle ID `com.fivestack.meetagain`)
+  - `EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID` (matches package `com.meetagain.app`)
+- **Google Places API (New)**:
+  - `EXPO_PUBLIC_GOOGLE_PLACES_API_KEY`
+  - `EXPO_PUBLIC_ENABLE_PLACE_SUGGESTIONS=true` *(set to `false` for manual-address-only testing without Places API requests)*
+
+### 4. Publish Firestore Security Rules
+
+Deploy or paste [`firestore.rules`](firestore.rules) in your Firebase Console (**Firestore Database → Rules**) whenever rules change so friend requests, group chats, event editing, notification history, and account deletion work on live devices.
+
+See [`docs/friend-counts.md`](docs/friend-counts.md) and [`docs/code-walkthrough.md`](docs/code-walkthrough.md) for deeper backend notes.
+
+### 5. Run the App
+
+```bash
+npm start          # Start Expo dev server (npx expo start)
+npm run ios        # Run native iOS build
+npm run android    # Run native Android build
+npm run web        # Run in web browser
+```
+
+> **Expo Go vs. Native Builds:** Email/password sign-in works in Expo Go, while **Google Sign-In**, **Google Calendar OAuth**, and **native remote push notifications** require a development or production/TestFlight native build.
+
+---
+
+## Verification & Tests
+
+Run TypeScript checks and unit tests with:
+
+```bash
+npm run typecheck  # Runs tsc --noEmit
+npm test           # Runs Node test runner on src/**/*.test.ts
+```
+
+Additional feature-specific test harnesses live in `scripts/` (for example `node scripts/friend-counts/transactions.test.cjs`) and Firestore rules suites live in `tests/`.
